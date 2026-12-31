@@ -10,47 +10,63 @@
 
 ## 팀원
 
+<!-- 실명·학교·GitHub 핸들 확정 후 수정 -->
+
 | 이름 | 학교 | GitHub | 역할 |
 |---|---|---|---|
-| 팀원 1 |  |  |  |
-| 팀원 2 |  |  |  |
+| 팀원 1 |  |  | 프론트엔드/UI — 목적 위젯·3단계 경고·온보딩 UI, 디자인 시스템 |
+| 팀원 2 |  |  | 로직/엔진 — DOM 관찰·관련성 엔진·세션 상태 관리·스토리지 설계 |
 
 ---
 
 ## 기획안
 
-- **주제:**
-- **목적:**
+- **주제:** 똑바로 (Ttokbaro) — 유튜브 딴길 방지 Chrome 확장 프로그램. 유튜브에 들어온 이유를 잊지 않게 띄워주고, 목적에서 벗어나면 부엉이 마스코트 "똑똑이"가 단계적으로 경고한다 (Manifest V3 + 팝업/옵션 페이지)
+- **목적:** 유튜브를 막는 대신 "지금 왜 여기 있는지"를 상시 상기시키는 것. 검색한 순간 검색어가 곧 목적이 되고, 목적과 무관한 영상으로 새면 점진적으로 개입해 목적 부합 시청 비율을 높인다 (확장 OFF 대비 +20%p가 1주차 검증 목표)
 - **핵심 기능:**
-  -
-  -
-  -
-- **예상 사용자:**
-- **팀원별 역할:**
+  - 목적 위젯 — 현재 목적을 우하단에 상시 표시 (pill/카드/편집 3상태, 드래그 스냅)
+  - 목적 자동 설정 — 유튜브 검색 실행 시 검색어를 Gemini API로 판단·정제해 목적화 (키 없으면 원문 폴백)
+  - 이탈 감지 — 영상 제목·채널·태그와 목적의 관련도 점수(0~100) + 행동 신호로 이탈 판정
+  - 3단계 경고 — L1 토스트(8초 자동 닫힘) → L2 확인창 → L3 전체화면 게이트(10초 카운트다운), 엄격도 3모드
+  - 세션 리포트 — 세션 종료 배너 + 일간/주간 부합률 막대·이탈 로그·CSV 내보내기
+  - 설정 — 엄격도 프리셋, 위젯·경고 옵션, 채널 허용 목록, Gemini API 키
+  - 온보딩 — 설치 후 유튜브 첫 방문 시 3스텝 오버레이
+- **예상 사용자:** P1 검색형 학습자 (강의·튜토리얼을 검색해 보다가 추천 영상으로 새는 대학생·취준생) / P2 숏츠 헤비 유저 ("짧게 하나만"이 1시간이 되는 직장인)
+- **팀원별 역할:** 팀원 1 = 프론트엔드/UI (위젯·경고·온보딩 UI, 디자인 시스템), 팀원 2 = 로직/엔진 (DOM 관찰, 관련성 엔진, 세션 상태 관리, 스토리지 설계)
 
+상세: [docs/01_기획안.md](docs/01_기획안.md)
 
 ### 개발 일정
 
 | 날짜 | 목표 |
 |---|---|
-| Day 1 |  |
-| Day 2 |  |
-| Day 3 |  |
-| Day 4 |  |
-| Day 5 |  |
-| Day 6 |  |
-| Day 7 |  |
+| Day 1 (12/31) | 완료 — 기획·문서 3종·스캐폴드 + **MVP 전체 구현·통합** (테스트 83개 통과, 빌드 성공) |
+| Day 2 (1/1) | 실사용 수동 테스트 (체크리스트 12항목) · 버그 수정 |
+| Day 3 (1/2) | 실제 유튜브에서 튜닝: 관련도 임계치·경고 문안·LLM 프롬프트 |
+| Day 4 (1/3) | OP-001 LLM 의미 매칭 (선택) + 리포트 고도화 |
+| Day 5 (1/4) | 폴리시: 디자인·애니메이션·접근성 |
+| Day 6 (1/5) | 베타 배포 (지인 테스트) · 피드백 반영 |
+| Day 7 (1/6) | QA·회고·발표 준비 |
 
 ---
 
 ## 기능 명세서
 
+상세: [docs/02_기능명세서.md](docs/02_기능명세서.md)
+
 | 기능 | 설명 | 우선순위 |
 |---|---|---|
-|  |  | 필수 |
-|  |  | 필수 |
-|  |  | 선택 |
-|  |  | 선택 |
+| FR-001 목적 위젯 | 현재 목적 상시 표시. pill/카드/편집 3상태, 드래그 4코너 스냅, 플레이어 겹침 시 자동 축소, x는 10분 숨김 | 필수 |
+| FR-002 목적 자동 설정 | 검색 실행 감지 시 검색어로 목적 즉시 설정(원문 먼저 표시). Gemini 정제 결과 도착 시 교체, 3초 타임아웃·키 없음 시 원문 폴백 | 필수 |
+| FR-003 이탈 감지 엔진 | 제목(0.5)/채널(0.2)/태그(0.3) 가중 토큰 오버랩 관련도 0~100 + 행동 신호 보정. 55↑ 부합 / 35~54 경계 / 34↓ 이탈 | 필수 |
+| FR-004 3단계 경고 | L1 토스트(8초 자동 닫힘·10분 냉각) → L2 확인창(돌아가기/계속 보기/목적 교체) → L3 게이트(일시정지 + 10초 카운트다운). 엄격도 모드별 조합 | 필수 |
+| FR-005 세션 리포트 | 세션 종료 배너(총 시청·부합 비율·이탈·복귀) + 일간/주간 리포트, 이탈 로그 테이블, CSV 내보내기 | 필수 |
+| FR-006 설정 | 엄격도 프리셋, 위젯 위치·크기, 경고 단계 on/off, 채널 허용 목록, Gemini 키 연결 테스트, 데이터 초기화 | 필수 |
+| FR-007 온보딩 | 설치 후 유튜브 첫 방문 시 3스텝(환영 → 작동 방식 → 엄격도 선택), 건너뛰기 허용, 재방문 미표시 | 필수 |
+| OP-001 LLM 의미 매칭 | 사용자 Gemini 키로 키워드 매칭을 넘어선 관련도 의미 판단 (점수 혼합, 실패 시 키워드 폴백) | 선택 (1순위) |
+| OP-002 숏츠 전용 모드 | 숏츠 해시태그 관련도 + 연속 시청 쿨링오프 | 선택 (보류) |
+| OP-005 자유 탐색 모드 | 세션 시작 N분간 경고 유예 — 실사용 데이터 확인 후 구현 재판단 | 선택 (보류) |
+| OP-006 내장 AI 실험 | Chrome 내장 Translator(ko→en) + Gemini Nano 분류 — 한국어 품질 미보장, 실험 플래그로만 제공 | 선택 (보류) |
 
 ---
 
@@ -58,83 +74,204 @@
 
 ### 서비스 구조 (IA)
 
-<!-- Figma 링크 또는 이미지 첨부 -->
+브라우저 확장 특성상 "페이지"가 3계층으로 분산된다.
+
+| 계층 | 위치 | 담당 화면 |
+|---|---|---|
+| L-Injection | youtube.com 위에 주입되는 오버레이 | 온보딩(S1), 목적 위젯(S2), 경고 UI(S3), 세션 종료 배너(S5-A) |
+| L-Popup | 툴바 아이콘 팝업 (360px) | 팝업 대시보드(S4) |
+| L-Options | chrome-extension:// 전체 페이지 (960px) | 상세 리포트(S5-B), 설정(S6) |
+
+```mermaid
+flowchart TD
+  ROOT[똑바로 Chrome Extension]
+  ROOT --> INJ[L-Injection · youtube.com 오버레이]
+  ROOT --> POP[L-Popup · 툴바 팝업]
+  ROOT --> OPT[L-Options · 옵션 페이지]
+  INJ --> S1[S1 온보딩 · 최초 1회]
+  INJ --> S2[S2 목적 위젯]
+  INJ --> S3[S3 경고 UI L1/L2/L3]
+  INJ --> S5A[S5-A 세션 종료 배너]
+  POP --> S4[S4 팝업 대시보드]
+  OPT --> S5B[S5-B 상세 리포트]
+  OPT --> S6[S6 설정]
+  S4 -->|상세 리포트| S5B
+  S4 -->|설정| S6
+  S5A -->|리포트 보기| S5B
+  S3 -->|목적 변경| S2
+```
 
 ### 페이지별 화면 설계
 
 | 페이지 | 주요 UI 요소 | 사용자 행동 | 비고 |
 |---|---|---|---|
-| 메인 |  |  |  |
-|  |  |  |  |
-|  |  |  |  |
+| S1 온보딩 | 3스텝 오버레이(환영 → 작동 방식 → 엄격도 선택), 진행 표시 | [다음]/[건너뛰기], 엄격도 선택 후 [설정 완료] | 설치 후 유튜브 첫 방문 1회, 재방문 미표시 |
+| S2 목적 위젯 | pill(축소) / 카드(확장·부합률 게이지) / 편집(50자·최근 목적 칩) | 클릭 전환, 드래그 이동, 목적 변경·세션 종료 | 우하단 기본 4코너 스냅·위치 저장, 플레이어 겹침 자동 축소, x는 10분 숨김 |
+| S3 경고 UI | L1 토스트(좌하단) / L2 확인 다이얼로그(딤+모달) / L3 전체화면 게이트 | [목적으로 돌아가기]·[계속 보기]·[목적 바꾸기] 선택 | L1 8초 자동 닫힘, L2 계속 시 해당 채널 30분 면제, L3 10초 카운트다운 |
+| S4 팝업 대시보드 | 현재 목적·상태 도트, 세션 카드(경과·이탈·부합률), 오늘의 요약 3색 바 | 10분 일시정지·세션 종료·목적 변경, 리포트·설정 진입 | 유튜브 탭 밖에서도 접근 |
+| S5 배너·리포트 | 종료 배너(시청·부합 비율·이탈·복귀) / 일간·주간 탭, 주간 막대, 이탈 로그 테이블 | [리포트 보기], CSV 내보내기, 통계 초기화 | 배너 6초 자동 소멸, 로그 90일 보관 |
+| S6 설정 | 3탭(일반 / 경고·허용목록 / 데이터·고급) | 엄격도·위젯·경고 설정, 채널 허용 목록, Gemini 키·연결 테스트, 온보딩 다시 보기 | 변경 즉시 반영 |
+
+상세·와이어프레임: [docs/03_IA_및_화면설계서.md](docs/03_IA_및_화면설계서.md)
 
 ---
 
 ## DB 스키마
 
-<!-- ERD 이미지 또는 테이블 정의 -->
+서버·DB가 없다. 모든 데이터는 `chrome.storage.local`에 100% 로컬 저장되며 서버 전송·계정·클라우드 동기화는 없다. 아래 키 목록은 `src/core/types.ts`의 `STORAGE_KEYS`가 단일 기준.
 
 ### 테이블 목록
 
-| 테이블명 | 설명 |
-|---|---|
-|  |  |
-|  |  |
+| 키 | 설명 | 데이터 타입 |
+|---|---|---|
+| ttokbaro:settings | 확장 설정 (엄격도·위젯·경고 on/off·허용 채널·Gemini 키 등) | `Settings` |
+| ttokbaro:goal | 현재 세션의 목적 (문구·출처·설정 시각), 미설정 시 null | `Goal \| null` |
+| ttokbaro:sessions | 세션 로그 (시청·부합 시간, 이탈/복귀 횟수) — 90일 보관 | `SessionLog[]` |
+| ttokbaro:drift-events | 이탈 이벤트 상세 (영상·관련도·경고 단계·결과) — 90일 보관 | `DriftEvent[]` |
+| ttokbaro:onboarded | 온보딩 완료 플래그 (재표시 방지) | `boolean` |
+| ttokbaro:paused-until | 확장 일시정지 해제 시각 (0 = 일시정지 아님) | `number` (epoch ms) |
+| ttokbaro:daily-bands | 일간 3색(부합/경계/이탈) 시청 집계 — 최대 14일 | `DailyBands[]` |
+| ttokbaro:schema-version | 스토리지 스키마 버전 (현재 1) | `number` |
 
 ### 주요 테이블 스키마
 
-```sql
--- 예시
-CREATE TABLE users (
-  id INT PRIMARY KEY AUTO_INCREMENT,
-  ...
-);
+```ts
+// src/core/types.ts 발췌 (전체 정의는 파일 참조)
+interface SessionLog {
+  sessionId: string;
+  goal: string;
+  goalSource: "auto-search-llm" | "auto-search-raw" | "manual" | "none";
+  startedAt: number;
+  endedAt: number | null; // null = 진행 중
+  watchMs: number;        // 총 시청 시간
+  onGoalMs: number;       // 목적 부합 시청 시간
+  driftCount: number;     // 이탈 횟수
+  returnedCount: number;  // 경고 후 복귀 횟수
+  maxDriftMs: number;     // 최장 연속 이탈 지속
+}
+
+interface DriftEvent {
+  sessionId: string;
+  at: number;
+  videoId: string; videoTitle: string; channel: string;
+  score: number;                      // 관련도 0~100
+  warningLevel: 1 | 2 | 3 | null;     // 표시된 경고 단계
+  outcome: "returned" | "kept-watching" | "goal-changed" | "open";
+}
+```
+
+### 관계
+
+```mermaid
+erDiagram
+  SESSION_LOG ||--o{ DRIFT_EVENT : "sessionId"
+  SESSION_LOG ||--|| GOAL : "세션당 목적 1개"
+  SETTINGS ||..o{ DRIFT_EVENT : "엄격도·허용 채널이 판정에 영향"
+  DAILY_BANDS {
+    number dayStart
+    number onGoalMs
+    number borderlineMs
+    number driftMs
+  }
 ```
 
 ---
 
 ## API 문서
 
+서버 API는 없다. ① content/popup/options ↔ background(Service Worker)의 **내부 메시지 프로토콜**과 ② 목적 정제에 쓰는 **외부 API(Gemini)**로 구성된다. 타입 정의는 `src/core/types.ts`가 단일 기준.
+
+### ① 내부 메시지 프로토콜
+
+- content ↔ background: long-lived Port `ttokbaro-content` (실시간 스트림·브로드캐스트), 포트 부재 시 `chrome.runtime.sendMessage` 폴백
+- popup/options → background: `chrome.runtime.sendMessage`
+
+**ContentMessage (content → background)**
+
+| 타입 | 요청값 | 응답값 | 에러/폴백 |
+|---|---|---|---|
+| search-detected | `query: string` | `goal-normalized` (정제 목적) | 정제 실패 시 검색어 원문 그대로 사용 (`auto-search-raw`) |
+| video-changed | `signal: VideoSignal`, `action?: VideoActionSignals` | `drift-assessment-result` (관련도 0~100·band) | 신호 수집 실패 시 URL/제목 폴백, 그래도 실패 시 판정 보류 (경고 없음) |
+| watch-tick | `videoId`, `band`, `ms` | `state-changed` (집계 갱신) | — |
+| drift-started | `assessment: DriftAssessment` | `show-warning` (L1/L2/L3) | — |
+| drift-ended | `outcome: "returned" \| "goal-changed"` | `state-changed` | — |
+| warning-response | `level`, `response`, `assessment` | `state-changed` (집계·30분 면제 반영) | — |
+| goal-set | `text`, `source` | `state-changed` | 50자 초과 시 앞 50자 절단, 빈 값 무시 |
+| session-end | `by: "tab-close" \| "user" \| "inactivity"` | `state-changed` (phase → idle) | — |
+| pause-toggle | `paused: boolean` | `state-changed` | — |
+| get-state | — | `RuntimeState` | — |
+| get-settings | — | `Settings` | — |
+
+**BackgroundMessage (background → content, 브로드캐스트)**
+
+| 타입 | 요청값(트리거) | 응답값(전달 내용) | 에러/비고 |
+|---|---|---|---|
+| state-changed | 세션·집계·일시정지 변화 | `RuntimeState` | SW 재시작 후 포트 재연결 시 스냅샷 재전송 |
+| settings-changed | S6 설정 변경 | `Settings` | 변경 즉시 반영 (재시작 불필요) |
+| show-warning | 이탈 판정·단계 상승 | `WarningPayload` (level·assessment·goal·overrideDelaySec) | L1은 세션 첫 회 + 10분 냉각 |
+| drift-assessment-result | video-changed 판정 완료 | `DriftAssessment` | — |
+| goal-normalized | 검색어 LLM 정제 완료 | `Goal` | 원문 폴백 시에도 발행 (source로 구분) |
+
+**PageMessage (popup/options → background)**
+
+| 타입 | 요청값 | 응답값 | 에러/비고 |
+|---|---|---|---|
+| get-state | — | `RuntimeState` | — |
+| session-end | — | — | 세션 종료 배너 트리거 |
+| pause-10min | — | — | `paused-until` 갱신, 위젯 반투명 + 경고 정지 |
+| settings-update | `Partial<Settings>` | `settings-changed` 브로드캐스트 | — |
+| reset-stats | — | — | 확인 다이얼로그 1회 후 호출 |
+| export-csv | — | CSV 파일 다운로드 | 세션 로그 기준 |
+
+### ② 외부 API — Gemini API (목적 정제, FR-002)
+
 | Method | Endpoint | 설명 | 요청 | 응답 | 인증 |
 |---|---|---|---|---|---|
-| GET |  |  |  |  |  |
-| POST |  |  |  |  |  |
-| PUT |  |  |  |  |  |
-| DELETE |  |  |  |  |  |
+| POST | `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent` | 검색어 → 50자 이내 한국어 목적문 1개로 정제 | `systemInstruction` (정제 규칙: 간결한 목적문은 원문 채택, 문장형은 한 줄 요약, 불확실하면 원문 유지) + `contents` (검색어), temperature 0 | `candidates[0].content.parts[0].text` | 사용자 API 키 (URL `?key=` 파라미터) — 키는 `chrome.storage.local`에 로컬 저장·마스킹 표시 |
+
+- 타임아웃 3초 (AbortController). 초과·오프라인·키 미설정·오류 시 **검색어 원문을 목적으로 사용** (폴백, 재시도 없음 — 기능 정지 없음)
+- 사용 위치: 검색어 자동 목적 설정(FR-002), 설정 [연결 테스트]. 이 외의 모든 기능은 네트워크 호출 없음
 
 ---
 
 ## 배포 결과물
 
-- **서비스 URL:**
-- **시연 영상:** (선택)
+- **서비스 URL:** GitHub Releases — zip 사이드로드 배포 (v0.1.0 태그 예정, 업로드 후 링크 교체)
+- **시연 영상:** (선택) Day 7 발표 준비 시 제작
 
 ### 실행 방법
 
 ```bash
-# 환경 설정
-cp .env.example .env
-
 # 의존성 설치
-npm install   # 또는 pip install -r requirements.txt 등
+pnpm install
 
-# 실행
-npm run dev
+# 프로덕션 빌드 (dist/ 생성)
+pnpm build
+
+# zip 패키지 생성 (GitHub Releases 배포용, 선택)
+pnpm zip
 ```
+
+1. Chrome에서 `chrome://extensions` 열기
+2. 우측 상단 **개발자 모드** ON
+3. **[압축해제된 확장 프로그램을 로드]** → 저장소의 `dist/` 폴더 선택
+4. 툴바에 "똑바로" 아이콘 표시와 확장 오류 없음 확인
 
 ### 기술 스택
 
 | 분류 | 사용 기술 |
 |---|---|
-| Frontend |  |
-| Backend |  |
-| Database |  |
-| Deployment |  |
-| 기타 |  |
+| Frontend | TypeScript · React 18 · Tailwind CSS v4 |
+| Backend | 없음 — Chrome MV3 Service Worker (로컬 로직 전담) |
+| Database | chrome.storage.local (서버·계정 없음, 100% 로컬) |
+| Deployment | GitHub Releases — zip 사이드로드 (v0.1.0 태그 예정) |
+| 기타 | Vite · CRXJS, Vitest (테스트 83개), pandoc (문서 빌드) |
 
 ---
 
 ## 회고 문서
+
+> 아래 KPT는 Day 7 (1/6) 회고에서 작성 예정 — 현재는 빈칸.
 
 > [KPT 방법론 참고](https://velog.io/@habwa/%EB%8B%A8%EA%B8%B0-%ED%94%84%EB%A1%9C%EC%A0%9D%ED%8A%B8-%ED%9A%8C%EA%B3%A0-KPT-%EB%B0%A9%EB%B2%95%EB%A1%A0)
 
@@ -169,6 +306,15 @@ npm run dev
 ---
 
 ## 참고 자료
+
+### 프로젝트 문서 (docs/)
+
+- [01_기획안.md](docs/01_기획안.md) · [PDF](docs/01_기획안.pdf)
+- [02_기능명세서.md](docs/02_기능명세서.md) · [PDF](docs/02_기능명세서.pdf)
+- [03_IA_및_화면설계서.md](docs/03_IA_및_화면설계서.md) · [PDF](docs/03_IA_및_화면설계서.pdf)
+- [04_수동테스트_체크리스트.md](docs/04_수동테스트_체크리스트.md)
+
+### 일반 참고
 
 - [SDD(스펙 주도 개발) 이해하기](https://news.hada.io/topic?id=21338)
 - [Software Design Document Best Practices](https://www.atlassian.com/work-management/project-management/design-document)
