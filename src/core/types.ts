@@ -40,6 +40,8 @@ export interface SessionLog {
   returnedCount: number;
   /** 최장 연속 이탈 지속 (ms) */
   maxDriftMs: number;
+  /** 마지막 활동 시각 (epoch ms, 선택) — 30분 무활동 역산 종료·SW 재시작 복구 정확도용 */
+  lastActivityAt?: number;
 }
 
 /** 이탈 이벤트 상세 로그 */
@@ -67,6 +69,19 @@ export interface VideoSignal {
   channel: string;
   /** 해시태그/태그 토큰 (# 제거) */
   tags: string[];
+}
+
+/**
+ * content script가 수집한 행동 신호 (FR-003 · Deliberate 벤치마크 흡수).
+ * video-changed 메시지에 선택적으로 실려 관련도 판정의 ±보정에 쓰인다.
+ */
+export interface VideoActionSignals {
+  /** 사이드바·엔드스크린 추천 클릭으로 연속 이동한 횟수 (2회 이상 시 -20 보정) */
+  recommendChain: number;
+  /** 사용자 클릭 없이(자동재생 등) 다음 영상으로 전환했는지 (-10 보정) */
+  autoplay: boolean;
+  /** 마지막 검색 후 60초 이내 유입인지 (+10 보정) */
+  freshSearch: boolean;
 }
 
 /** 관련도 판정 결과 */
@@ -155,13 +170,25 @@ export interface RuntimeState {
   };
   /** 마지막 판정 (경계 표시용) */
   lastBand: DriftAssessment["band"] | null;
+  /** 확장 일시정지 해제 시각 (epoch ms, 0 = 일시정지 아님 — popup 10분 일시정지 표시용) */
+  pausedUntil: number;
+}
+
+/** 일간 3색(부합/경계/이탈) 집계 — 팝업 요약·리포트 주간 막대·위젯 게이지 공용.
+ * background가 watch-tick의 band를 하루 단위로 누적해 STORAGE_KEYS.dailyBands에 기록한다. */
+export interface DailyBands {
+  /** 당일 0시 (local) epoch ms */
+  dayStart: number;
+  onGoalMs: number;
+  borderlineMs: number;
+  driftMs: number;
 }
 
 // ---------- 메시지 프로토콜 (content → background) ----------
 
 export type ContentMessage =
   | { type: "search-detected"; query: string }
-  | { type: "video-changed"; signal: VideoSignal }
+  | { type: "video-changed"; signal: VideoSignal; action?: VideoActionSignals }
   | { type: "watch-tick"; videoId: string; band: DriftAssessment["band"] | null; ms: number }
   | { type: "drift-started"; assessment: DriftAssessment }
   | { type: "drift-ended"; outcome: "returned" | "goal-changed" }
@@ -206,6 +233,8 @@ export const STORAGE_KEYS = {
   onboarded: "ttokbaro:onboarded",
   /** 일시정지 해제 시각: epoch ms | 0 */
   pausedUntil: "ttokbaro:paused-until",
+  /** 일간 3색 집계: DailyBands[] (dayStart 오름차순, 최대 14일) */
+  dailyBands: "ttokbaro:daily-bands",
   /** 스키마 버전: number */
   schemaVersion: "ttokbaro:schema-version",
 } as const;

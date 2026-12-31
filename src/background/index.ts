@@ -1,41 +1,139 @@
 /**
- * background service worker — 세션/상태 관리 진입점.
- * 통합 단계에서 메시지 라우터와 세션 매니저를 연결한다.
+ * 똑바로 — background service worker 진입점.
+ *
+ * - 콘텐츠 스크립트와의 long-lived Port('ttokbaro-content') 연결 관리(Map)와 브로드캐스트
+ * - 포트 메시지(ContentMessage)를 SessionManager로 라우팅
+ * - PageMessage(popup/options): get-state / session-end / pause-10min / settings-update /
+ *   reset-stats(로그 초기화) / export-csv(CSV 문자열 응답)
  */
-import { DEFAULT_SETTINGS, STORAGE_KEYS, type Settings, type RuntimeState } from "../core/types";
+import { sessionsToCsv } from "../core/csv";
+import { createChromeStorage, TtokbaroStore } from "../core/storage";
+import type { BackgroundMessage, PageMessage } from "../core/types";
+import { STORAGE_KEYS } from "../core/types";
+import { asContentMessage, CONTENT_PORT_NAME, SessionManager } from "./session";
 
-const state: RuntimeState = {
-  phase: "idle",
-  goal: null,
-  sessionId: null,
-  stats: { watchMs: 0, onGoalMs: 0, driftCount: 0, returnedCount: 0 },
-  lastBand: null,
-};
+/** popup '10분 일시정지' 지속 시간 */
+const PAUSE_10MIN_MS = 10 * 60 * 1000;
 
-chrome.runtime.onInstalled.addListener(async () => {
-  const stored = await chrome.storage.local.get(STORAGE_KEYS.settings);
-  if (!stored[STORAGE_KEYS.settings]) {
-    await chrome.storage.local.set({ [STORAGE_KEYS.settings]: DEFAULT_SETTINGS });
+const store = new TtokbaroStore(createChromeStorage());
+
+/** 연결된 콘텐츠 포트 집합 (단일 세션 모델 — 여러 탭이 같은 상태를 공유) */
+const ports = new Set<chrome.runtime.Port>();
+
+function broadcast(msg: BackgroundMessage): void {
+  for (const port of [...ports]) {
+    try {
+      port.postMessage(msg);
+    } catch {
+      ports.delete(port);
+    }
+  }
+}
+
+const manager = new SessionManager(store, broadcast);
+
+// 서비스 워커가 깨어날 때마다 설정 로드 + 미종료 세션 복구
+void manager.init();
+
+// popup [재개] 등 페이지가 pausedUntil을 직접 고치면 캐시·상태에 반영한다
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes[STORAGE_KEYS.pausedUntil]) {
+    void manager.refreshPausedUntil();
   }
 });
 
-chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
+chrome.runtime.onInstalled.addListener(() => {
+  // 설정 초기화: 저장값이 없으면 DEFAULT_SETTINGS 기록
+  void store.loadSettings();
+});
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== CONTENT_PORT_NAME) return;
+  ports.add(port);
+  port.onMessage.addListener((raw: unknown) => {
+    const msg = asContentMessage(raw);
+    if (msg === null) return;
+    void manager
+      .handleMessage(msg, (m) => {
+        try {
+          port.postMessage(m);
+        } catch {
+          ports.delete(port);
+        }
+      })
+      .catch(() => {
+        // 개별 메시지 처리 실패는 연결을 유지한다 (fail-open)
+      });
+  });
+  port.onDisconnect.addListener(() => {
+    ports.delete(port);
+  });
+});
+
+/** PageMessage 가드 (content 폴백 메시지와 겹치는 get-state/session-end는 page 우선) */
+function asPageMessage(raw: unknown): PageMessage | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const type = (raw as { type?: unknown }).type;
   if (
-    typeof msg === "object" &&
-    msg !== null &&
-    (msg as { type?: string }).type === "get-state"
+    type !== "get-state" &&
+    type !== "session-end" &&
+    type !== "pause-10min" &&
+    type !== "settings-update" &&
+    type !== "reset-stats" &&
+    type !== "export-csv"
   ) {
-    sendResponse(state);
+    return null;
   }
-  if (
-    typeof msg === "object" &&
-    msg !== null &&
-    (msg as { type?: string }).type === "get-settings"
-  ) {
-    void chrome.storage.local.get(STORAGE_KEYS.settings).then((stored) => {
-      sendResponse((stored[STORAGE_KEYS.settings] as Settings) ?? DEFAULT_SETTINGS);
-    });
-    return true; // async sendResponse
+  return raw as PageMessage;
+}
+
+async function handlePageMessage(msg: PageMessage): Promise<unknown> {
+  switch (msg.type) {
+    case "get-state":
+      return { type: "state-changed", state: manager.getState() };
+    case "session-end":
+      await manager.endSession("user");
+      return { type: "state-changed", state: manager.getState() };
+    case "pause-10min":
+      await manager.pauseUntil(Date.now() + PAUSE_10MIN_MS);
+      return { type: "state-changed", state: manager.getState() };
+    case "settings-update": {
+      const settings = await manager.applySettings(msg.settings);
+      return { type: "settings-changed", settings };
+    }
+    case "reset-stats":
+      await store.clearLogs();
+      return { type: "state-changed", state: manager.getState() };
+    case "export-csv": {
+      const [sessions, driftEvents] = await Promise.all([
+        store.getSessionLogs(),
+        store.getDriftEvents(),
+      ]);
+      return { type: "export-csv", csv: sessionsToCsv(sessions, driftEvents) };
+    }
   }
-  return undefined;
+}
+
+chrome.runtime.onMessage.addListener((raw: unknown, _sender, sendResponse) => {
+  const page = asPageMessage(raw);
+  const content = page === null ? asContentMessage(raw) : null;
+  if (page === null && content === null) return undefined;
+
+  const respond = (payload: unknown): void => {
+    try {
+      sendResponse(payload);
+    } catch {
+      // 수신 측 종료 — 무시
+    }
+  };
+
+  if (page !== null) {
+    handlePageMessage(page)
+      .then(respond)
+      .catch(() => respond({ ok: false }));
+  } else if (content !== null) {
+    // 콘텐츠 폴백 경로 — 예: pagehide 시 포트 없이 sendMessage({ type: "session-end", by: "tab-close" })
+    void manager.handleMessage(content, respond).catch(() => {});
+  }
+  return true; // 비동기 sendResponse
 });

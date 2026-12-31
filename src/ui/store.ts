@@ -1,0 +1,288 @@
+/**
+ * 똑바로 공용 스토어 — 데이터 소스 계약(DataSource) + zustand 팩토리.
+ *
+ * 계층:
+ *   TtokbaroDataSource  상태의 단일 원천. 구독 + 액션.
+ *     - mock 구현: src/ui/mockDataSource.ts (타이머로 상태가 흐르는 시연 데이터)
+ *     - 실구현(통합자): chrome.runtime 메시지 + chrome.storage로 같은 인터페이스를 채운다.
+ *   TtokbaroStore       createTtokbaroStore(dataSource)로 만드는 zustand 스토어.
+ *                       popup/options/콘텐츠 오버레이가 모두 이 스토어를 본다.
+ *
+ * 통합자 교체 지점: DataSourceSnapshot/UiEvent가 chrome 측 페이로드와 1:1 대응되도록
+ * 정의되어 있으므로, mock 대신 실구현 DataSource를 createTtokbaroStore에 넘기면 된다.
+ */
+import { create } from "zustand";
+import type { StoreApi, UseBoundStore } from "zustand";
+import {
+  DEFAULT_SETTINGS,
+  GOAL_MAX_LEN,
+  type DailyBands,
+  type DriftEvent,
+  type GoalSource,
+  type RuntimeState,
+  type SessionLog,
+  type Settings,
+  type Strictness,
+  type WarningLevel,
+  type WarningPayload,
+  type WarningResponse,
+} from "../core/types";
+
+/** 일간 3색(부합/경계/이탈) 집계 — 계약은 core/types.ts가 소유한다 (재수출) */
+export type { DailyBands };
+
+/** 데이터 소스가 내려주는 전체 스냅샷 */
+export interface DataSourceSnapshot {
+  state: RuntimeState;
+  settings: Settings;
+  /** 확장 일시정지 해제 시각 (epoch ms, 0 = 일시정지 아님) */
+  pausedUntil: number;
+  /** 세션 로그 (FR-005, 90일 보관) */
+  sessions: SessionLog[];
+  /** 이탈 상세 로그 */
+  driftEvents: DriftEvent[];
+  /** 일간 3색 집계 (오늘 포함) */
+  daily: DailyBands[];
+}
+
+/** overlay 표시를 유발하는 이벤트 — 실구현은 BackgroundMessage(show-warning 등)를 여기로 브리지 */
+export type UiEvent =
+  | {
+      type: "show-warning";
+      payload: WarningPayload;
+      /** content script가 수집한 현재 영상 문맥 (L2/L3 문구용, 없으면 제목 생략) */
+      video?: { title: string; channel: string };
+    }
+  | { type: "dismiss-warning" }
+  | { type: "session-ended"; log: SessionLog }
+  | { type: "request-onboarding" };
+
+/** API 키 연결 테스트 결과 (S6 데이터·고급) */
+export interface ConnectionTestResult {
+  ok: boolean;
+  message: string;
+}
+
+export interface TtokbaroDataSource {
+  getSnapshot(): DataSourceSnapshot;
+  /** 스냅샷 변경 구독 → unsubscribe */
+  subscribe(listener: (snapshot: DataSourceSnapshot) => void): () => void;
+  /** overlay 표시 이벤트 구독 → unsubscribe */
+  onUiEvent(handler: (event: UiEvent) => void): () => void;
+  // --- 세션/목적 ---
+  setGoal(text: string, source: GoalSource): void;
+  endSession(by: "user" | "tab-close"): void;
+  pause10min(): void;
+  resume(): void;
+  // --- 설정/데이터 ---
+  updateSettings(patch: Partial<Settings>): void;
+  resetStats(): void;
+  exportCsv(): void;
+  testGeminiKey(key: string): Promise<ConnectionTestResult>;
+  /** 설정 "온보딩 다시 보기" — 실구현은 재표시 플래그를 해제 */
+  showOnboardingAgain(): void;
+  /** 온보딩 완료 — 엄격도 저장 + 재표시 방지 플래그 */
+  completeOnboarding(strictness: Strictness): void;
+  // --- 경고 응답 (오버레이 → background) ---
+  respondWarning(level: WarningLevel, response: WarningResponse): void;
+}
+
+/** 플레이어 겹침 판정용 직사각형 (viewport 좌표) */
+export interface PlayerRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** 표시 중 경고 — payload + L2/L3 문구에 쓰는 영상 문맥 */
+export interface ActiveWarning {
+  payload: WarningPayload;
+  video: { title: string; channel: string } | null;
+}
+
+export type WidgetMode = "pill" | "card" | "edit";
+
+export interface TtokbaroStoreState {
+  snapshot: DataSourceSnapshot;
+  /** 위젯 3상태 (FR-001) */
+  widgetMode: WidgetMode;
+  /** x 버튼(10분 숨김) 해제 시각, epoch ms */
+  widgetHiddenUntil: number;
+  /** 표시 중 경고 (L1/L2/L3) */
+  warning: ActiveWarning | null;
+  /** S5-A 세션 종료 배너 */
+  endBanner: SessionLog | null;
+  /** S1 온보딩 스텝 (0 = 닫힘) */
+  onboardingStep: 0 | 1 | 2 | 3;
+  /** 온보딩 스텝3 임시 엄격도 */
+  onboardingStrictness: Strictness;
+  /** 편집 상태의 최근 목적 추천 칩 */
+  recentGoals: string[];
+  /** 목적 갱신 하이라이트 해제 시각 (검색어에서 갱신됨) */
+  goalHighlightUntil: number;
+  /** 유튜브 플레이어 영역 — 겹침 자동 축소 판정용 (통합자가 갱신) */
+  playerRect: PlayerRect | null;
+}
+
+export interface TtokbaroStoreActions {
+  setWidgetMode(mode: WidgetMode): void;
+  hideWidget10min(): void;
+  showWidget(): void;
+  /** 경고 로컬 닫기 (L1 자동 닫힘 / x) — 실제 응답은 respondWarning 사용 */
+  dismissWarning(): void;
+  dismissEndBanner(): void;
+  respondWarning(level: WarningLevel, response: WarningResponse): void;
+  /** 목적 갱신 하이라이트 켜기 (약 2.6초) */
+  markGoalHighlight(): void;
+  // 온보딩
+  startOnboarding(): void;
+  setOnboardingStep(step: 1 | 2 | 3): void;
+  setOnboardingStrictness(strictness: Strictness): void;
+  /** ESC/건너뛰기 — 기본 모드로 저장하고 닫는다 (FR-007) */
+  skipOnboarding(): void;
+  finishOnboarding(): void;
+  // 데이터 소스 위임
+  setGoal(text: string, source: GoalSource): void;
+  endSessionNow(): void;
+  pause10min(): void;
+  resume(): void;
+  updateSettings(patch: Partial<Settings>): void;
+  resetStats(): void;
+  exportCsv(): void;
+  testGeminiKey(key: string): Promise<ConnectionTestResult>;
+  showOnboardingAgain(): void;
+  setPlayerRect(rect: PlayerRect | null): void;
+}
+
+export type TtokbaroStoreData = TtokbaroStoreState & TtokbaroStoreActions;
+
+/** 컴포넌트로 전달되는 스토어 객체 (useStore(store, selector)로 구독) */
+export type TtokbaroStore = UseBoundStore<StoreApi<TtokbaroStoreData>>;
+
+/** 위젯 숨김 지속 (FR-001: 10분) */
+export const WIDGET_HIDE_MS = 10 * 60 * 1000;
+
+/** 하이라이트 지속 (검색어에서 갱신됨 연출) */
+export const GOAL_HIGHLIGHT_MS = 2600;
+
+/** 최근 목적 추천 칩 초기값 (UI 데모용) */
+export const DEFAULT_RECENT_GOALS = ["리액트 hooks 정리", "타입스크립트 제네릭"];
+
+/** 엄격도 프리셋 → 경고 단계 조합 (FR-004/FR-006 표) */
+export function strictnessToLevels(strictness: Strictness): Pick<
+  Settings,
+  "l1Enabled" | "l2Enabled" | "l3Enabled"
+> {
+  switch (strictness) {
+    case "basic":
+      return { l1Enabled: true, l2Enabled: false, l3Enabled: false };
+    case "normal":
+      return { l1Enabled: true, l2Enabled: true, l3Enabled: false };
+    case "strict":
+      return { l1Enabled: true, l2Enabled: true, l3Enabled: true };
+  }
+}
+
+/** 일시정지 중 여부 파생 셀렉터 */
+export const selectPaused = (s: TtokbaroStoreState): boolean =>
+  s.snapshot.pausedUntil > Date.now();
+
+/** 세션 부합률 파생 셀렉터 */
+export const selectOnGoalRatio = (s: TtokbaroStoreState): number => {
+  const { watchMs, onGoalMs } = s.snapshot.state.stats;
+  return watchMs > 0 ? onGoalMs / watchMs : 0;
+};
+
+/**
+ * 스토어 팩토리 — DataSource를 구독해 snapshot을 store에 반영하고,
+ * UiEvent(show-warning / session-ended / request-onboarding)를 표시 상태로 승격한다.
+ */
+export function createTtokbaroStore(dataSource: TtokbaroDataSource): TtokbaroStore {
+  return create<TtokbaroStoreData>()((set, get) => {
+    dataSource.subscribe((snapshot) => set({ snapshot }));
+
+    dataSource.onUiEvent((event) => {
+      switch (event.type) {
+        case "show-warning":
+          set({
+            warning: { payload: event.payload, video: event.video ?? null },
+          });
+          break;
+        case "dismiss-warning":
+          set({ warning: null });
+          break;
+        case "session-ended":
+          set({ endBanner: event.log });
+          break;
+        case "request-onboarding":
+          set((s) => ({
+            onboardingStep: 1,
+            onboardingStrictness: s.snapshot.settings.strictness,
+          }));
+          break;
+      }
+    });
+
+    return {
+      snapshot: dataSource.getSnapshot(),
+      widgetMode: "pill",
+      widgetHiddenUntil: 0,
+      warning: null,
+      endBanner: null,
+      onboardingStep: 0,
+      onboardingStrictness: DEFAULT_SETTINGS.strictness,
+      recentGoals: DEFAULT_RECENT_GOALS,
+      goalHighlightUntil: 0,
+      playerRect: null,
+
+      setWidgetMode: (mode) => set({ widgetMode: mode }),
+      hideWidget10min: () =>
+        set({ widgetHiddenUntil: Date.now() + WIDGET_HIDE_MS, widgetMode: "pill" }),
+      showWidget: () => set({ widgetHiddenUntil: 0 }),
+      dismissWarning: () => set({ warning: null }),
+      dismissEndBanner: () => set({ endBanner: null }),
+      respondWarning: (level, response) => {
+        dataSource.respondWarning(level, response);
+        set({ warning: null });
+      },
+      markGoalHighlight: () => set({ goalHighlightUntil: Date.now() + GOAL_HIGHLIGHT_MS }),
+
+      startOnboarding: () =>
+        set((s) => ({
+          onboardingStep: 1,
+          onboardingStrictness: s.snapshot.settings.strictness,
+        })),
+      setOnboardingStep: (step) => set({ onboardingStep: step }),
+      setOnboardingStrictness: (strictness) => set({ onboardingStrictness: strictness }),
+      skipOnboarding: () => {
+        dataSource.completeOnboarding("basic");
+        set({ onboardingStep: 0 });
+      },
+      finishOnboarding: () => {
+        dataSource.completeOnboarding(get().onboardingStrictness);
+        set({ onboardingStep: 0, widgetMode: "pill" });
+      },
+
+      setGoal: (text, source) => {
+        const trimmed = text.trim().slice(0, GOAL_MAX_LEN);
+        if (!trimmed) return;
+        dataSource.setGoal(trimmed, source);
+        if (source === "manual") {
+          set((s) => ({
+            recentGoals: [trimmed, ...s.recentGoals.filter((g) => g !== trimmed)].slice(0, 3),
+          }));
+        }
+      },
+      endSessionNow: () => dataSource.endSession("user"),
+      pause10min: () => dataSource.pause10min(),
+      resume: () => dataSource.resume(),
+      updateSettings: (patch) => dataSource.updateSettings(patch),
+      resetStats: () => dataSource.resetStats(),
+      exportCsv: () => dataSource.exportCsv(),
+      testGeminiKey: (key) => dataSource.testGeminiKey(key),
+      showOnboardingAgain: () => dataSource.showOnboardingAgain(),
+      setPlayerRect: (rect) => set({ playerRect: rect }),
+    };
+  });
+}

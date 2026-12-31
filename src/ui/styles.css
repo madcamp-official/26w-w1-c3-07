@@ -11,4 +11,68 @@
   --color-drift: #ea4335; /* 이탈 = 적 */
   --color-action: #4285f4; /* 액션 = 구글블루 */
   --color-ink: #111318; /* 라이트 페이지 본문 */
+
+  /* 추가 토큰 — 대비 보정(AA) 텍스트색 · 표면 · 헤어라인 */
+  --color-ink-soft: #5f6368; /* 보조 텍스트 */
+  --color-canvas: #f6f7f8; /* 페이지 배경 */
+  --color-line: #e4e7ec; /* 헤어라인 보더 */
+  --color-ongoal-deep: #188038; /* 밝은 배경 위 부합 텍스트 */
+  --color-borderline-deep: #8f6400; /* 밝은 배경 위 경계 텍스트 */
+  --color-drift-deep: #c5221f; /* 밝은 배경 위 이탈 텍스트 */
+  --color-action-deep: #1967d2; /* 밝은 배경 위 링크/액션 텍스트 */
+
+  /* 시스템 산세리프 — Apple SD Gothic Neo 우선 (한국어 카피) */
+  --font-sans: "Apple SD Gothic Neo", "AppleSDGothicNeo", "Noto Sans KR", "Malgun Gothic",
+    "맑은 고딕", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  /* 부드러운 그림자 — 카드/플로팅 오버레이 */
+  --shadow-card: 0 4px 14px rgb(17 19 24 / 0.12), 0 1px 3px rgb(17 19 24 / 0.08);
+  --shadow-float: 0 12px 36px rgb(17 19 24 / 0.22);
+}
+
+/*
+ * 오버레이 모션 — CSS 전용 (슬라이드업/토스트 페이드/팝인).
+ * prefers-reduced-motion 사용자에게는 애니메이션을 끄낸다.
+ */
+@keyframes ttok-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ttok-toast-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ttok-slide-up {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ttok-pop-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ttok-drain {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+.anim-fade-in { animation: ttok-fade-in 0.18s ease-out both; }
+.anim-toast-in { animation: ttok-toast-in 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
+.anim-slide-up { animation: ttok-slide-up 0.28s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.anim-pop-in { animation: ttok-pop-in 0.2s ease-out both; }
+
+/* 자동 닫힘 진행 바 — --drain-ms로 지속 시간 지정 (L1 8초 / 배너 6초) */
+.ttok-drain {
+  transform-origin: left;
+  animation: ttok-drain linear both;
+  animation-duration: var(--drain-ms, 8s);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-fade-in,
+  .anim-toast-in,
+  .anim-slide-up,
+  .anim-pop-in,
+  .ttok-drain {
+    animation: none;
+  }
 }

@@ -1,6 +1,341 @@
 /**
- * content script 진입점 — 유튜브 페이지에 주입된다.
- * 통합 단계에서 DOM 관찰자와 위젯/경고 UI 마운트를 연결한다.
+ * 똑바로 콘텐츠 스크립트 — 유튜브 DOM 신호 수집 엔진 + Shadow DOM 오버레이 마운트.
+ *
+ * 동작 플로우:
+ *   1. body 직계 host div + attachShadow(open) → mountOverlays(shadow, store)
+ *      (스토어는 createRealDataSource 위에 createTtokbaroStore — popup과 같은 계약)
+ *   2. chrome.runtime.connect({ name: "ttokbaro-content" }) 포트로
+ *      ContentMessage(search-detected / video-changed / watch-tick / drift-started·ended /
+ *      warning-response / goal-set / session-end / pause-toggle)를 보내고
+ *      BackgroundMessage(state-changed / show-warning / drift-assessment-result)를 받아 store·엔진에 반영
+ *   3. 검색 감지: URL /results?search_query= 파싱 — 'yt-navigate-finish' 이벤트 + 1초 URL 폴링 폴백
+ *   4. 영상 신호 수집: 제목(h1.ytd-watch-metadata → document.title 폴백), 채널(#channel-name →
+ *      ytd-channel-name), 태그(설명란 해시태그 + keywords 메타) → video-changed + 행동 신호(action)
+ *      · recommendChain: 사이드바/엔드스크린 추천 클릭 연속 횟수
+ *      · autoplay: 사용자 클릭 없이 다음 영상 전환
+ *      · freshSearch: 마지막 검색 후 60초 이내
+ *   5. 1초 watch-tick(현재 band 포함), pagehide 시 session-end(tab-close)
+ *   6. show-warning → store 반영(오버레이 표시), L3 게이트 진입 시 video.pause() + pause-toggle
+ *      [목적으로 돌아가기] 응답 시 목적 관련 검색 결과 페이지(/results?search_query=<목적>)로 이동
  */
-console.log("[똑바로] content script loaded");
-export {};
+import { createRealDataSource, type RealDataSourceExtras } from "../ui/realDataSource";
+import { createTtokbaroStore, type PlayerRect, type TtokbaroStore } from "../ui/store";
+import type { TtokbaroDataSource } from "../ui/store";
+import { mountOverlays } from "./ui/mount";
+import type {
+  DriftAssessment,
+  VideoActionSignals,
+  VideoSignal,
+  WarningLevel,
+  WarningResponse,
+} from "../core/types";
+
+/** 마지막 검색 후 이 시간 안에 유입된 영상은 '검색 직후'(+10 보정)로 본다 */
+const FRESH_SEARCH_WINDOW_MS = 60 * 1000;
+/** 이 시간 안에 클릭이 있었으면 클릭 기반 내비게이션으로 본다(자동재생 아님) */
+const AUTOPLAY_WINDOW_MS = 3 * 1000;
+/** 영상 DOM 신호(제목) 수집 재시도 한도 — 1초 폴링 기준 10초 */
+const SIGNAL_RETRY_MAX = 10;
+/** [목적으로 돌아가기] 응답을 background에 보낸 뒤 이동하기까지의 여유 */
+const RETURN_NAVIGATE_DELAY_MS = 200;
+
+/** 사이드바/엔드스크린 등 '추천으로 이어지는 클릭' 판정 셀렉터 (FR-003 행동 신호) */
+const RECOMMEND_SELECTOR = [
+  "ytd-compact-video-renderer",
+  "ytd-compact-playlist-renderer",
+  "ytd-compact-radio-renderer",
+  "ytd-endscreen-element-renderer",
+  ".ytp-endscreen-content",
+].join(", ");
+
+// ---------- URL 파싱 ----------
+
+function parseVideoId(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (u.pathname === "/watch") return u.searchParams.get("v");
+    const shorts = u.pathname.match(/^\/shorts\/([\w-]+)/);
+    return shorts?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** /results?search_query= — null이면 검색 결과 페이지가 아니다 */
+function parseSearchQuery(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (u.pathname !== "/results") return null;
+    const query = u.searchParams.get("search_query");
+    return query !== null && query !== "" ? query : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------- 영상 신호 수집 (FR-003, 실패 시 폴백 — fail-open) ----------
+
+function readVideoTitle(): string {
+  const h1 = document.querySelector<HTMLElement>("h1.ytd-watch-metadata");
+  const fromH1 = h1?.textContent?.trim() ?? "";
+  if (fromH1 !== "") return fromH1.replace(/\s+/g, " ");
+  // 폴백: 탭 제목에서 " - YouTube" 접미사 제거
+  return document.title.replace(/\s*-\s*YouTube\s*$/, "").trim();
+}
+
+function readChannelName(): string {
+  const el =
+    document.querySelector<HTMLElement>("#channel-name") ??
+    document.querySelector<HTMLElement>("ytd-channel-name");
+  return el?.textContent?.trim().replace(/\s+/g, " ") ?? "";
+}
+
+function readVideoTags(): string[] {
+  const tags = new Set<string>();
+  // keywords 메타 (FR-003: 일반 영상 상단 태그)
+  const keywords = document.querySelector<HTMLMetaElement>('meta[name="keywords"]')?.content ?? "";
+  for (const keyword of keywords.split(",")) {
+    const tag = keyword.trim();
+    if (tag !== "") tags.add(tag);
+  }
+  // 설명란 해시태그
+  const description =
+    document.querySelector<HTMLElement>("#description-inline-expander")?.textContent ?? "";
+  for (const match of description.matchAll(/#[^\s#,·]+/g)) {
+    tags.add(match[0].slice(1));
+  }
+  return [...tags].slice(0, 20);
+}
+
+/** 제목까지 수집되지 않으면 null — 호출 측이 다음 폴링에서 재시도한다 */
+function collectVideoSignal(videoId: string): VideoSignal | null {
+  const title = readVideoTitle();
+  if (title === "") return null;
+  return { videoId, title, channel: readChannelName(), tags: readVideoTags() };
+}
+
+function activeVideoElement(): HTMLVideoElement | null {
+  return (
+    document.querySelector<HTMLVideoElement>("#movie_player video") ??
+    document.querySelector<HTMLVideoElement>("video.html5-main-video") ??
+    document.querySelector<HTMLVideoElement>("video")
+  );
+}
+
+// ---------- 부트 ----------
+
+const base = createRealDataSource();
+
+/** [목적으로 돌아가기] 등 응답 시 콘텐츠 측 부수 효과(내비게이션)를 얹는다 */
+const dataSource: TtokbaroDataSource & RealDataSourceExtras = {
+  ...base,
+  respondWarning(level: WarningLevel, response: WarningResponse) {
+    base.respondWarning(level, response); // warning-response(+change-goal이면 goal-set) 전송
+    if (response === "return-to-goal") scheduleReturnToGoal();
+  },
+};
+
+const store: TtokbaroStore = createTtokbaroStore(dataSource);
+
+function scheduleReturnToGoal(): void {
+  // warning-response 전송이 먼저 flush 되도록 잠깐 뒤에 이동한다
+  window.setTimeout(() => {
+    const goalText = store.getState().snapshot.state.goal?.text ?? "";
+    if (goalText !== "") {
+      window.location.assign(`/results?search_query=${encodeURIComponent(goalText)}`);
+      return;
+    }
+    if (lastSearchUrl !== null) {
+      window.location.assign(lastSearchUrl); // 이전 검색 결과 페이지 복귀
+      return;
+    }
+    window.history.back();
+  }, RETURN_NAVIGATE_DELAY_MS);
+}
+
+// ---------- 엔진 상태 ----------
+
+let currentVideoId: string | null = null;
+let signalRetryCount = 0;
+/** 현재 영상 판정 결과 — watch-tick의 band로 쓰인다 */
+let currentAssessment: DriftAssessment | null = null;
+/** 이탈 에피소드 중 여부 — on-goal 판정 시 drift-ended(returned)를 보내기 위한 미러 */
+let inDrift = false;
+let recommendChain = 0;
+let lastUserClickAt = 0;
+let lastSearchAt: number | null = null;
+let lastSearchQuery: string | null = null;
+let lastSearchUrl: string | null = null;
+
+// ---------- 검색/영상 변화 감지 ----------
+
+function detectSearch(): void {
+  const query = parseSearchQuery(window.location.href);
+  if (query === null || query === lastSearchQuery) return;
+  lastSearchQuery = query;
+  lastSearchUrl = window.location.href;
+  lastSearchAt = Date.now();
+  recommendChain = 0; // 새 검색 → 추천 체인 리셋
+  dataSource.sendContentMessage({ type: "search-detected", query });
+}
+
+function detectVideoChange(): void {
+  const videoId = parseVideoId(window.location.href);
+  if (videoId === null) {
+    currentVideoId = null;
+    return;
+  }
+  if (videoId === currentVideoId) return;
+  const signal = collectVideoSignal(videoId);
+  if (signal === null) {
+    // DOM 렌더링 지연 — 다음 폴링에서 재시도 (한도 초과 시 이 내비게이션은 포기)
+    signalRetryCount += 1;
+    if (signalRetryCount > SIGNAL_RETRY_MAX) {
+      currentVideoId = videoId;
+      signalRetryCount = 0;
+    }
+    return;
+  }
+  signalRetryCount = 0;
+  const wasOnWatch = currentVideoId !== null; // 이전 영상이 있었다 = 연속 시청 중 전환
+  currentVideoId = videoId;
+  emitVideoChanged(signal, wasOnWatch);
+}
+
+function emitVideoChanged(signal: VideoSignal, wasOnWatch: boolean): void {
+  const nowMs = Date.now();
+  const action: VideoActionSignals = {
+    recommendChain,
+    autoplay: wasOnWatch && nowMs - lastUserClickAt > AUTOPLAY_WINDOW_MS,
+    freshSearch: lastSearchAt !== null && nowMs - lastSearchAt < FRESH_SEARCH_WINDOW_MS,
+  };
+  dataSource.setVideoContext({ title: signal.title, channel: signal.channel });
+  currentAssessment = null; // 새 영상 — 다음 판정 결과(drift-assessment-result)까지 band 미적용
+  dataSource.sendContentMessage({ type: "video-changed", signal, action });
+}
+
+// ---------- 1초 루프: watch-tick + 플레이어 rect ----------
+
+function tickWatch(): void {
+  updatePlayerRect();
+  if (currentVideoId === null) return;
+  if (document.visibilityState !== "visible") return; // 백그라운드 탭은 시청으로 세지 않는다
+  const video = activeVideoElement();
+  if (video === null || video.paused || video.ended) return;
+  dataSource.sendContentMessage({
+    type: "watch-tick",
+    videoId: currentVideoId,
+    band: currentAssessment?.band ?? null,
+    ms: 1000,
+  });
+}
+
+function updatePlayerRect(): void {
+  const player = document.getElementById("movie_player");
+  const state = store.getState();
+  if (player === null) {
+    if (state.playerRect !== null) state.setPlayerRect(null);
+    return;
+  }
+  const r = player.getBoundingClientRect();
+  const rect: PlayerRect = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+  const prev = state.playerRect;
+  if (
+    prev === null ||
+    prev.left !== rect.left ||
+    prev.top !== rect.top ||
+    prev.right !== rect.right ||
+    prev.bottom !== rect.bottom
+  ) {
+    state.setPlayerRect(rect);
+  }
+}
+
+// ---------- 판정 결과 미러: drift-started / drift-ended (FR-004 경고 트리거) ----------
+
+base.onBackgroundMessage((msg) => {
+  if (msg.type !== "drift-assessment-result") return;
+  currentAssessment = msg.assessment;
+  if (msg.assessment.band === "drift") {
+    inDrift = true;
+    // background의 onDriftStarted가 DriftEvent 기록 + show-warning 브로드캐스트를 담당한다
+    dataSource.sendContentMessage({ type: "drift-started", assessment: msg.assessment });
+  } else if (msg.assessment.band === "on-goal" && inDrift) {
+    inDrift = false;
+    dataSource.sendContentMessage({ type: "drift-ended", outcome: "returned" });
+  }
+});
+
+// ---------- L3 게이트: 영상 일시정지 + pause-toggle ----------
+
+let gateActive = false;
+
+store.subscribe((state) => {
+  const level = state.warning?.payload.level ?? 0;
+  if (level === 3 && !gateActive) {
+    gateActive = true;
+    try {
+      activeVideoElement()?.pause();
+    } catch {
+      // 일시정지 실패(FR-004 예외) — 게이트는 유지
+    }
+    // 게이트가 떠 있는 동안 새 경고 발화를 멈춘다
+    dataSource.sendContentMessage({ type: "pause-toggle", paused: true });
+  } else if (level !== 3 && gateActive) {
+    gateActive = false;
+    dataSource.sendContentMessage({ type: "pause-toggle", paused: false });
+  }
+});
+
+// ---------- 행동 신호: 클릭 체인 ----------
+
+document.addEventListener(
+  "click",
+  (event) => {
+    lastUserClickAt = Date.now();
+    const target = event.target;
+    const fromRecommend =
+      target instanceof Element && target.closest(RECOMMEND_SELECTOR) !== null;
+    recommendChain = fromRecommend ? recommendChain + 1 : 0;
+  },
+  true, // YouTube 내부 핸들러가 먼저 막아도 잡히도록 capture
+);
+
+// ---------- 부트: Shadow DOM 오버레이 마운트 ----------
+
+function boot(): void {
+  const host = document.createElement("div");
+  host.id = "ttokbaro-host"; // body 직계 — 조상에 transform/filter가 있으면 fixed가 깨진다
+  document.body.appendChild(host);
+  const shadow = host.attachShadow({ mode: "open" });
+  mountOverlays(shadow, store);
+
+  // YouTube SPA 내비게이션 이벤트 + 1초 URL 폴링 폴백
+  document.addEventListener("yt-navigate-finish", () => {
+    detectSearch();
+    detectVideoChange();
+  });
+  window.setInterval(() => {
+    detectSearch();
+    detectVideoChange();
+    tickWatch();
+  }, 1000);
+
+  // FR-005: 탭 닫힘/문서 unload — 포트 없이 sendMessage 폴백 경로로 세션 종료
+  window.addEventListener("pagehide", () => {
+    try {
+      chrome.runtime.sendMessage(
+        { type: "session-end", by: "tab-close" },
+        () => void chrome.runtime.lastError,
+      );
+    } catch {
+      // 확장 컨텍스트가 이미 해제됨 — 무시
+    }
+  });
+}
+
+if (document.body !== null) {
+  boot();
+} else {
+  document.addEventListener("DOMContentLoaded", boot, { once: true });
+}

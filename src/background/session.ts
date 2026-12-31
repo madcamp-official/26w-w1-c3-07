@@ -1,0 +1,606 @@
+/**
+ * 똑바로 — SessionManager (background 세션·상태 엔진)
+ *
+ * ContentMessage 전체를 처리한다.
+ * - search-detected → normalizeGoal → 목적 갱신 → goal-normalized·state-changed 브로드캐스트 (FR-002)
+ * - video-changed → assessRelevance → drift-assessment-result 응답 (FR-003)
+ * - watch-tick → watchMs·onGoalMs 누적 (FR-005)
+ * - drift-started/ended·warning-response → DriftEvent 기록, keep-watching 시 해당 채널 30분 면제 (FR-004)
+ * - 세션 라이프사이클: 첫 활동에 시작, session-end(탭 pagehide 포함) 또는 30분 무활동
+ *   (다음 활동 시점 역산)으로 종료 → SessionLog 기록 (FR-005)
+ * - Strictness별 경고 레벨: basic=L1 / normal=L1(반복 시 L2) / strict=L2(반복 시 L3) (FR-004)
+ * - L1 빈도 제한: 세션 첫 이탈 1회 + warningCooldownMs 냉각 (FR-003)
+ *
+ * 서비스 워커 재시작 복구: init()에서 endedAt === null인 로그를 찾아
+ * 최근(무활동 창 이내) 세션 1개는 이어서 인수하고, 나머지는 무활동 상한으로 종료 처리한다.
+ */
+import { DEFAULT_SETTINGS, L3_OVERRIDE_DELAY_SEC, SESSION_INACTIVITY_MS } from "../core/types";
+import type {
+  BackgroundMessage,
+  ContentMessage,
+  DailyBands,
+  DriftAssessment,
+  DriftEvent,
+  Goal,
+  RuntimeState,
+  SessionLog,
+  Settings,
+  Strictness,
+  VideoSignal,
+  WarningLevel,
+  WarningResponse,
+} from "../core/types";
+import { assessRelevance, normalizeChannelName } from "../core/relevance";
+import type { ActionSignals } from "../core/relevance";
+import { normalizeGoal, truncateGoal } from "../core/normalizer";
+import type { SettingsPatch, TtokbaroStore } from "../core/storage";
+
+/** content script ↔ background long-lived 포트 이름 */
+export const CONTENT_PORT_NAME = "ttokbaro-content";
+
+/** FR-004: [계속 보기] 선택 시 해당 채널 경고 면제 시간 */
+const CHANNEL_EXEMPT_MS = 30 * 60 * 1000;
+
+/** FR-003: 목적 관련 검색 후 이 시간 안에 유입된 영상은 '검색 직후'(+10) 보정 */
+const SEARCH_FRESH_MS = 15 * 60 * 1000;
+
+/** 일간 3색 누적 저장 주기 — watch-tick(1초)마다 쓰지 않고 이 주기로 배치 저장 */
+const DAILY_PERSIST_MS = 5 * 1000;
+
+/** 세션 로그 저장 주기 — watchMs·lastActivityAt 진행상황을 이 주기로 저장(크래시 손실 최소화) */
+const SESSION_LOG_PERSIST_MS = 60 * 1000;
+
+/** 당일 0시 (local) epoch ms — UI(src/ui/format.ts)와 동일한 일 단위 경계 */
+function startOfDay(ms: number): number {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+const WARNING_OUTCOMES: Record<WarningResponse, DriftEvent["outcome"]> = {
+  "return-to-goal": "returned",
+  "keep-watching": "kept-watching",
+  "change-goal": "goal-changed",
+};
+
+const CONTENT_MESSAGE_TYPES = [
+  "search-detected",
+  "video-changed",
+  "watch-tick",
+  "drift-started",
+  "drift-ended",
+  "warning-response",
+  "goal-set",
+  "session-end",
+  "pause-toggle",
+  "get-state",
+  "get-settings",
+] as const;
+
+/** unknown → ContentMessage 가드 (type 필드만 검증 — 세부 필드는 계약 신뢰) */
+export function asContentMessage(raw: unknown): ContentMessage | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const type = (raw as { type?: unknown }).type;
+  if (typeof type !== "string") return null;
+  if (!(CONTENT_MESSAGE_TYPES as readonly string[]).includes(type)) return null;
+  return raw as ContentMessage;
+}
+
+type MsgOf<T extends ContentMessage["type"]> = Extract<ContentMessage, { type: T }>;
+
+export interface SessionManagerDeps {
+  now?: () => number;
+  normalizeQuery?: (
+    query: string,
+    settings: Settings,
+  ) => Promise<{ text: string; source: "auto-search-llm" | "auto-search-raw" }>;
+  newId?: () => string;
+}
+
+interface ActiveSession {
+  sessionId: string;
+  startedAt: number;
+  lastActivityAt: number;
+  watchMs: number;
+  onGoalMs: number;
+  driftCount: number;
+  returnedCount: number;
+  maxDriftMs: number;
+}
+
+/** 진행 중인 이탈 에피소드(eventAt은 저장된 DriftEvent 갱신용 키) */
+interface OpenDrift {
+  startedAt: number;
+  eventAt: number;
+  returnedCounted: boolean;
+}
+
+/**
+ * Strictness별 경고 레벨 (FR-004):
+ * basic = 항상 L1 / normal = L1(반복 이탈 시 L2) / strict = L2(반복 이탈 시 L3)
+ */
+export function decideWarningLevel(strictness: Strictness, repeat: boolean): WarningLevel {
+  if (strictness === "basic") return 1;
+  if (strictness === "normal") return repeat ? 2 : 1;
+  return repeat ? 3 : 2;
+}
+
+export class SessionManager {
+  private settings: Settings = DEFAULT_SETTINGS;
+  private goal: Goal | null = null;
+  private session: ActiveSession | null = null;
+  private drift: OpenDrift | null = null;
+  private lastBand: DriftAssessment["band"] | null = null;
+  private lastSignal: VideoSignal | null = null;
+  /** 마지막 on-goal 이후 연속 부합·이탈 영상 수(drift/borderline) — "반복" 판정용 */
+  private nonGoalStreak = 0;
+  private lastL1At: number | null = null;
+  private lastSearchAt: number | null = null;
+  private pausedByContent = false;
+  /** 확장 일시정지 해제 시각 캐시 — RuntimeState.pausedUntil 표시용(판정 판단은 항상 스토리지에서 재조회) */
+  private pausedUntil = 0;
+  /** 일간 3색(부합/경계/이탈) 누적 — watch-tick의 band를 하루 단위로 모은다 (DAILY_PERSIST_MS 배치 저장) */
+  private dailyBands: DailyBands[] = [];
+  private lastDailyPersistAt = 0;
+  /** 세션 로그 진행 저장 시각 (SESSION_LOG_PERSIST_MS 스로틀) */
+  private lastSessionLogPersistAt = 0;
+  private readonly channelExemptUntil = new Map<string, number>();
+  private readonly now: () => number;
+  private readonly normalizeQuery: (
+    query: string,
+    settings: Settings,
+  ) => Promise<{ text: string; source: "auto-search-llm" | "auto-search-raw" }>;
+  private readonly newId: () => string;
+
+  constructor(
+    private readonly store: TtokbaroStore,
+    private readonly broadcast: (msg: BackgroundMessage) => void,
+    deps: SessionManagerDeps = {},
+  ) {
+    this.now = deps.now ?? Date.now;
+    this.normalizeQuery = deps.normalizeQuery ?? normalizeGoal;
+    this.newId = deps.newId ?? ((): string => crypto.randomUUID());
+  }
+
+  /** 서비스 워커 기동 시 1회 — 설정/목적/일시정지/일간 집계 로드 + 미종료 세션 복구 */
+  async init(): Promise<void> {
+    this.settings = await this.store.loadSettings();
+    this.goal = await this.store.getGoal();
+    this.pausedUntil = await this.store.getPausedUntil();
+    this.dailyBands = await this.store.getDailyBands();
+
+    const open = (await this.store.getSessionLogs())
+      .filter((log) => log.endedAt === null)
+      .sort((a, b) => b.startedAt - a.startedAt);
+    let adopted = false;
+    for (const log of open) {
+      if (!adopted && this.now() - log.startedAt < SESSION_INACTIVITY_MS) {
+        // 최근 세션(SW 재시작 등) 인수 — lastActivityAt이 기록돼 있으면 정확한 역산 종료가 가능하다
+        adopted = true;
+        this.session = {
+          sessionId: log.sessionId,
+          startedAt: log.startedAt,
+          lastActivityAt: log.lastActivityAt ?? this.now(),
+          watchMs: log.watchMs,
+          onGoalMs: log.onGoalMs,
+          driftCount: log.driftCount,
+          returnedCount: log.returnedCount,
+          maxDriftMs: log.maxDriftMs,
+        };
+      } else {
+        // 오래 끊긴 세션은 무활동 상한(30분)을 가정해 종료 처리 (FR-005 예외)
+        await this.store.updateSessionLog({ ...log, endedAt: log.startedAt + SESSION_INACTIVITY_MS });
+      }
+    }
+  }
+
+  /** ContentMessage 라우팅. reply는 요청 포트로의 응답(drift-assessment-result 등). */
+  async handleMessage(msg: ContentMessage, reply: (msg: BackgroundMessage) => void): Promise<void> {
+    switch (msg.type) {
+      case "search-detected":
+        return this.onSearchDetected(msg);
+      case "video-changed":
+        return this.onVideoChanged(msg, reply);
+      case "watch-tick":
+        return this.onWatchTick(msg);
+      case "drift-started":
+        return this.onDriftStarted(msg);
+      case "drift-ended":
+        return this.onDriftEnded(msg);
+      case "warning-response":
+        return this.onWarningResponse(msg);
+      case "goal-set":
+        return this.onGoalSet(msg);
+      case "session-end":
+        // 활동으로 간주하지 않는다(무활동 종료 판정을 방해하지 않음)
+        return this.endSession(msg.by);
+      case "pause-toggle":
+        // content가 띄운 전체화면 게이트(L3) 등에서 재생을 멈췄음을 알린다 — 새 경고 발화를 멈춘다.
+        // 함께 pausedUntil 캐시를 재조회해 popup의 resume() 등 외부 변경도 상태에 반영한다.
+        this.pausedByContent = msg.paused;
+        await this.refreshPausedUntil();
+        return;
+      case "get-state":
+        reply({ type: "state-changed", state: this.buildState() });
+        return;
+      case "get-settings":
+        reply({ type: "settings-changed", settings: this.settings });
+        return;
+    }
+  }
+
+  /** popup/options의 settings-update 반영 (patch 없으면 저장값 재로드) */
+  async applySettings(patch?: SettingsPatch): Promise<Settings> {
+    this.settings = patch
+      ? await this.store.updateSettings(patch)
+      : await this.store.loadSettings();
+    this.broadcast({ type: "settings-changed", settings: this.settings });
+    this.broadcast({ type: "state-changed", state: this.buildState() });
+    return this.settings;
+  }
+
+  /** popup [10분 일시정지] — 저장 + 캐시 갱신 + 상태 브로드캐스트 */
+  async pauseUntil(timestamp: number): Promise<void> {
+    this.pausedUntil = timestamp;
+    await this.store.setPausedUntil(timestamp);
+    this.broadcast({ type: "state-changed", state: this.buildState() });
+  }
+
+  /** 스토리지의 pausedUntil 재조회(popup resume 등 외부 변경 반영) + 상태 브로드캐스트 */
+  async refreshPausedUntil(): Promise<void> {
+    this.pausedUntil = await this.store.getPausedUntil();
+    this.broadcast({ type: "state-changed", state: this.buildState() });
+  }
+
+  /** 세션 종료 (by: content session-end / popup session-end / 무활동 역산) */
+  async endSession(by: "tab-close" | "user" | "inactivity"): Promise<void> {
+    if (this.session === null) return;
+    const endedAt = by === "inactivity" ? this.session.lastActivityAt : this.now();
+    await this.closeSession(endedAt);
+  }
+
+  getState(): RuntimeState {
+    return this.buildState();
+  }
+
+  // ---------- 세션 라이프사이클 ----------
+
+  /** 모든 활동의 공통 전치 처리: 무활동 종료(역산) + 필요 시 세션 시작 */
+  private async touch(): Promise<void> {
+    const t = this.now();
+    if (this.session !== null && t - this.session.lastActivityAt >= SESSION_INACTIVITY_MS) {
+      await this.closeSession(this.session.lastActivityAt);
+    }
+    if (this.session === null) {
+      await this.openSession(t);
+    } else {
+      this.session.lastActivityAt = t;
+    }
+  }
+
+  private async openSession(startedAt: number): Promise<void> {
+    this.session = {
+      sessionId: this.newId(),
+      startedAt,
+      lastActivityAt: startedAt,
+      watchMs: 0,
+      onGoalMs: 0,
+      driftCount: 0,
+      returnedCount: 0,
+      maxDriftMs: 0,
+    };
+    this.drift = null;
+    this.lastBand = null;
+    this.nonGoalStreak = 0;
+    this.lastL1At = null;
+    this.lastSearchAt = null;
+    this.lastSessionLogPersistAt = startedAt;
+    this.channelExemptUntil.clear();
+    await this.store.appendSessionLog(this.snapshotLog(this.session, null));
+  }
+
+  private async closeSession(endedAt: number): Promise<void> {
+    const session = this.session;
+    if (session === null) return;
+    if (this.drift !== null) {
+      // 세션 종료 시점에 이탈 중이었던 경우 — 최장 이탈만 반영(이벤트 outcome은 "open" 유지)
+      session.maxDriftMs = Math.max(session.maxDriftMs, Math.max(0, endedAt - this.drift.startedAt));
+      this.drift = null;
+    }
+    this.session = null;
+    this.lastBand = null;
+    this.nonGoalStreak = 0;
+    this.lastL1At = null;
+    this.lastSearchAt = null;
+    this.channelExemptUntil.clear();
+    await this.store.updateSessionLog(this.snapshotLog(session, endedAt));
+    await this.flushDailyBands();
+    // 세션이 끝나면 목적도 초기화 — 다음 세션은 검색/수동 입력으로 새로 설정한다
+    this.goal = null;
+    await this.store.setGoal(null);
+    this.broadcast({ type: "state-changed", state: this.buildState() });
+  }
+
+  private snapshotLog(session: ActiveSession, endedAt: number | null): SessionLog {
+    return {
+      sessionId: session.sessionId,
+      goal: this.goal?.text ?? "",
+      goalSource: this.goal?.source ?? "none",
+      startedAt: session.startedAt,
+      endedAt,
+      watchMs: session.watchMs,
+      onGoalMs: session.onGoalMs,
+      driftCount: session.driftCount,
+      returnedCount: session.returnedCount,
+      maxDriftMs: session.maxDriftMs,
+      lastActivityAt: session.lastActivityAt,
+    };
+  }
+
+  private async flushSessionLog(): Promise<void> {
+    if (this.session !== null) {
+      await this.store.updateSessionLog(this.snapshotLog(this.session, null));
+    }
+  }
+
+  // ---------- 메시지 처리 ----------
+
+  private async onSearchDetected(msg: MsgOf<"search-detected">): Promise<void> {
+    await this.touch();
+    const query = msg.query.trim();
+    this.lastSearchAt = this.now();
+    if (!this.settings.autoGoalFromSearch || query === "") return;
+    const normalized = await this.normalizeQuery(query, this.settings);
+    if (normalized.text === "") return;
+    await this.setGoal(
+      { text: normalized.text, source: normalized.source, createdAt: this.now() },
+      true,
+    );
+  }
+
+  private async onVideoChanged(
+    msg: MsgOf<"video-changed">,
+    reply: (msg: BackgroundMessage) => void,
+  ): Promise<void> {
+    await this.touch();
+    this.lastSignal = msg.signal;
+    if (this.goal === null) return; // FR-003: 목적 미설정 시 판정하지 않음
+    if (await this.isPaused()) return;
+
+    const t = this.now();
+
+    // keep-watching 면제 채널(30분) → 엔진 대신 즉시 부합 판정
+    if (this.isChannelExempt(msg.signal.channel)) {
+      const assessment: DriftAssessment = {
+        score: 100,
+        band: "on-goal",
+        reasons: [`채널 '${msg.signal.channel}' — 경고 면제 중(30분)`],
+        videoId: msg.signal.videoId,
+      };
+      this.lastBand = assessment.band;
+      this.nonGoalStreak = 0;
+      reply({ type: "drift-assessment-result", assessment });
+      this.broadcast({ type: "state-changed", state: this.buildState() });
+      return;
+    }
+
+    // content가 수집한 행동 신호(video-changed.action)를 사용하고, 전달되지 않은 신호는
+    // background가 유추해 보완한다. freshSearch는 content의 60초 플래그 또는
+    // background의 15분 유추(SEARCH_FRESH_MS) 중 하나라도 참이면 +10 보정.
+    const action: ActionSignals = {
+      recommendChain: msg.action?.recommendChain ?? 0,
+      autoplay: msg.action?.autoplay ?? false,
+      freshSearch:
+        msg.action?.freshSearch === true ||
+        (this.lastSearchAt !== null && t - this.lastSearchAt < SEARCH_FRESH_MS),
+    };
+    const assessment = assessRelevance(msg.signal, this.goal, action, this.settings.allowedChannels);
+    this.lastBand = assessment.band;
+    this.nonGoalStreak = assessment.band === "on-goal" ? 0 : this.nonGoalStreak + 1;
+    // 이탈 중에 목적 부합 영상으로 돌아왔다면(drift-ended 누락 보완) 에피소드를 복귀로 닫는다
+    if (assessment.band === "on-goal" && this.drift !== null) {
+      await this.closeDriftEpisode(t, { outcome: "returned" });
+    }
+    reply({ type: "drift-assessment-result", assessment });
+    this.broadcast({ type: "state-changed", state: this.buildState() });
+  }
+
+  private async onWatchTick(msg: MsgOf<"watch-tick">): Promise<void> {
+    await this.touch();
+    if (this.session === null) return;
+    // 일시정지 중에도 시청 시간은 측정한다(경고만 멈춤 — 리포트 정확성 우선)
+    const ms = Math.max(0, msg.ms);
+    this.session.watchMs += ms;
+    if (msg.band === "on-goal") {
+      this.session.onGoalMs += ms;
+      this.nonGoalStreak = 0;
+    }
+    if (msg.band !== null) {
+      this.lastBand = msg.band;
+      await this.recordDailyBand(msg.band, ms);
+    }
+    // watchMs·lastActivityAt 진행상황을 주기 저장 — 크래시 시에도 무활동 역산이 정확하다
+    const t = this.now();
+    if (t - this.lastSessionLogPersistAt >= SESSION_LOG_PERSIST_MS) {
+      this.lastSessionLogPersistAt = t;
+      await this.flushSessionLog();
+    }
+    this.broadcast({ type: "state-changed", state: this.buildState() });
+  }
+
+  /** watch-tick의 band를 오늘의 일간 3색 집계에 누적하고 (DAILY_PERSIST_MS) 주기로 저장한다 */
+  private async recordDailyBand(band: DriftAssessment["band"], ms: number): Promise<void> {
+    const dayStart = startOfDay(this.now());
+    const index = this.dailyBands.findIndex((entry) => entry.dayStart === dayStart);
+    const today: DailyBands = index >= 0
+      ? { ...this.dailyBands[index] }
+      : { dayStart, onGoalMs: 0, borderlineMs: 0, driftMs: 0 };
+    if (band === "on-goal") today.onGoalMs += ms;
+    else if (band === "borderline") today.borderlineMs += ms;
+    else today.driftMs += ms;
+    if (index >= 0) this.dailyBands[index] = today;
+    else this.dailyBands = [...this.dailyBands, today];
+
+    const t = this.now();
+    if (t - this.lastDailyPersistAt >= DAILY_PERSIST_MS) {
+      this.lastDailyPersistAt = t;
+      await this.flushDailyBands();
+    }
+  }
+
+  private async flushDailyBands(): Promise<void> {
+    if (this.dailyBands.length === 0) return;
+    await this.store.setDailyBands(this.dailyBands);
+  }
+
+  private async onDriftStarted(msg: MsgOf<"drift-started">): Promise<void> {
+    await this.touch();
+    if (this.goal === null || this.session === null) return;
+    if (msg.assessment.band !== "drift") return; // 엔진 판정과 불일치 — 무시(fail-open)
+    if (await this.isPaused()) return;
+
+    const t = this.now();
+    this.session.driftCount += 1;
+    const repeat = this.nonGoalStreak >= 2;
+    let level: WarningLevel | null = decideWarningLevel(this.settings.strictness, repeat);
+    if (level === 1) {
+      // L1 빈도 제한: 세션 첫 이탈 1회 + 이후 warningCooldownMs 냉각
+      const cooledDown = this.lastL1At === null || t - this.lastL1At >= this.settings.warningCooldownMs;
+      if (this.session.driftCount !== 1 && !cooledDown) level = null;
+    }
+
+    const signal = this.lastSignal;
+    const event: DriftEvent = {
+      sessionId: this.session.sessionId,
+      at: t,
+      videoId: msg.assessment.videoId,
+      videoTitle: signal?.title ?? "",
+      channel: signal?.channel ?? "",
+      score: msg.assessment.score,
+      warningLevel: level,
+      outcome: "open",
+    };
+    // 이전 에피소드가 닫히지 않은 채 다음 이탈로 넘어간 경우(경고 미응답) 먼저 닫는다
+    if (this.drift !== null) await this.closeDriftEpisode(t, null);
+    this.drift = { startedAt: t, eventAt: t, returnedCounted: false };
+
+    await this.store.appendDriftEvent(event);
+    await this.flushSessionLog();
+
+    if (level !== null) {
+      if (level === 1) this.lastL1At = t;
+      this.broadcast({
+        type: "show-warning",
+        payload: {
+          level,
+          assessment: msg.assessment,
+          goal: this.goal.text,
+          overrideDelaySec: L3_OVERRIDE_DELAY_SEC,
+        },
+      });
+    }
+    this.broadcast({ type: "state-changed", state: this.buildState() });
+  }
+
+  private async onDriftEnded(msg: MsgOf<"drift-ended">): Promise<void> {
+    await this.touch();
+    if (this.session === null) return;
+    await this.closeDriftEpisode(this.now(), { outcome: msg.outcome });
+    this.nonGoalStreak = 0;
+    this.broadcast({ type: "state-changed", state: this.buildState() });
+  }
+
+  private async onWarningResponse(msg: MsgOf<"warning-response">): Promise<void> {
+    await this.touch();
+    if (this.session === null) return;
+    const t = this.now();
+
+    // FR-004: 계속 보기 → 해당 채널 30분 경고 면제
+    if (msg.response === "keep-watching" && this.lastSignal !== null) {
+      const key = normalizeChannelName(this.lastSignal.channel);
+      if (key !== "") this.channelExemptUntil.set(key, t + CHANNEL_EXEMPT_MS);
+    }
+
+    if (this.drift !== null) {
+      await this.closeDriftEpisode(t, {
+        outcome: WARNING_OUTCOMES[msg.response],
+        warningLevel: msg.level,
+      });
+    }
+    this.nonGoalStreak = 0;
+    this.broadcast({ type: "state-changed", state: this.buildState() });
+  }
+
+  private async onGoalSet(msg: MsgOf<"goal-set">): Promise<void> {
+    await this.touch();
+    const text = truncateGoal(msg.text.trim());
+    if (text === "") return;
+    await this.setGoal({ text, source: msg.source, createdAt: this.now() }, false);
+  }
+
+  // ---------- 내부 유틸 ----------
+
+  private async isPaused(): Promise<boolean> {
+    if (this.pausedByContent) return true;
+    const pausedUntil = await this.store.getPausedUntil();
+    return pausedUntil > this.now();
+  }
+
+  private isChannelExempt(channel: string): boolean {
+    const key = normalizeChannelName(channel);
+    if (key === "") return false;
+    const until = this.channelExemptUntil.get(key);
+    if (until === undefined) return false;
+    if (until <= this.now()) {
+      this.channelExemptUntil.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * 열린 이탈 에피소드를 닫는다: 최장 이탈 갱신 + 저장 이벤트 부분 갱신.
+   * patch.outcome이 "returned"면 복귀 횟수를 1회만 올린다(경고 응답·drift-ended 중복 방지).
+   */
+  private async closeDriftEpisode(t: number, patch: Partial<DriftEvent> | null): Promise<void> {
+    const drift = this.drift;
+    const session = this.session;
+    this.drift = null;
+    if (drift === null || session === null) return;
+    session.maxDriftMs = Math.max(session.maxDriftMs, Math.max(0, t - drift.startedAt));
+    if (patch !== null && patch.outcome === "returned" && !drift.returnedCounted) {
+      session.returnedCount += 1;
+      drift.returnedCounted = true;
+    }
+    if (patch !== null && Object.keys(patch).length > 0) {
+      await this.store.updateDriftEvent(session.sessionId, drift.eventAt, patch);
+    }
+    await this.flushSessionLog();
+  }
+
+  private async setGoal(goal: Goal, broadcastGoalEvent: boolean): Promise<void> {
+    this.goal = goal;
+    await this.store.setGoal(goal);
+    if (broadcastGoalEvent) {
+      this.broadcast({ type: "goal-normalized", goal });
+    }
+    this.broadcast({ type: "state-changed", state: this.buildState() });
+  }
+
+  private buildState(): RuntimeState {
+    const session = this.session;
+    return {
+      phase: session === null ? "idle" : this.goal === null ? "no-goal" : "active",
+      goal: this.goal,
+      sessionId: session?.sessionId ?? null,
+      stats: {
+        watchMs: session?.watchMs ?? 0,
+        onGoalMs: session?.onGoalMs ?? 0,
+        driftCount: session?.driftCount ?? 0,
+        returnedCount: session?.returnedCount ?? 0,
+      },
+      lastBand: this.lastBand,
+      pausedUntil: this.pausedUntil,
+    };
+  }
+}

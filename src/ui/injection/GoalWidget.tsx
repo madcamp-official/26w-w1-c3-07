@@ -1,0 +1,409 @@
+/**
+ * S2 목적 위젯 — pill/카드/편집 3상태 (FR-001).
+ * - 드래그 4코너 스냅 (위치는 settings.widget.corner로 저장)
+ * - 플레이어 겹침 자동 축소 (playerRect prop + settings.widget.autoCollapse)
+ * - x 버튼 10분 숨김, 일시정지 중 반투명 + [재개], 목적 갱신 하이라이트
+ */
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useStore } from "zustand";
+import { BandStackBar } from "../components/Bars";
+import { LogoMark } from "../components/Owl";
+import { btnGhost, btnGoal, btnGhostDanger, inputBase } from "../components/controls";
+import {
+  estimateSessionBands,
+  fmtDuration,
+  fmtElapsed,
+  fmtPercent,
+  shortGoal,
+  sourceBadge,
+  sourceLabel,
+  todayBandsOf,
+  type WidgetCorner,
+} from "../format";
+import { GOAL_MAX_LEN } from "../../core/types";
+import { selectPaused } from "../store";
+import type { GoalSource, Settings } from "../../core/types";
+import type { BandSplit } from "../components/Bars";
+import type { PlayerRect, TtokbaroStore, WidgetMode } from "../store";
+import { OVERLAY_Z } from "./OverlayRoot";
+
+const MARGIN = 16;
+
+const cornerStyle: Record<WidgetCorner, CSSProperties> = {
+  "bottom-right": { right: MARGIN, bottom: MARGIN },
+  "bottom-left": { left: MARGIN, bottom: MARGIN },
+  "top-right": { right: MARGIN, top: MARGIN },
+  "top-left": { left: MARGIN, top: MARGIN },
+};
+
+function pickCorner(x: number, y: number): WidgetCorner {
+  const right = x > window.innerWidth / 2;
+  const bottom = y > window.innerHeight / 2;
+  return bottom ? (right ? "bottom-right" : "bottom-left") : right ? "top-right" : "top-left";
+}
+
+/** 포인터 드래그 → 가장 가까운 코너 스냅. 이동이 있었으면 클릭을 무시한다. */
+function useCornerDrag(initial: WidgetCorner, commit: (c: WidgetCorner) => void) {
+  const [corner, setCorner] = useState<WidgetCorner>(initial);
+  const [dragging, setDragging] = useState(false);
+  const draggedRef = useRef(false);
+
+  useEffect(() => {
+    setCorner(initial);
+  }, [initial]);
+
+  const startDrag = (e: ReactPointerEvent) => {
+    if (e.button !== 0) return;
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture(e.pointerId);
+    draggedRef.current = false;
+    setDragging(true);
+    const move = (ev: PointerEvent) => {
+      draggedRef.current = true;
+      setCorner(pickCorner(ev.clientX, ev.clientY));
+    };
+    const up = (ev: PointerEvent) => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      setDragging(false);
+      if (draggedRef.current) commit(pickCorner(ev.clientX, ev.clientY));
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+  };
+
+  return { corner, dragging, startDrag, wasDragged: () => draggedRef.current };
+}
+
+// ---------- 프레젠테이션 ----------
+
+export interface GoalWidgetViewProps {
+  mode: WidgetMode;
+  corner: WidgetCorner;
+  size: Settings["widget"]["size"];
+  autoCollapse: boolean;
+  paused: boolean;
+  highlight: boolean;
+  goalText: string | null;
+  goalSource: GoalSource | null;
+  elapsedMs: number;
+  onGoalMs: number;
+  driftCount: number;
+  onGoalRatio: number;
+  split: BandSplit;
+  playerRect: PlayerRect | null;
+  recentGoals: string[];
+  onExpand(): void;
+  onCollapse(): void;
+  onHide(): void;
+  onEditStart(): void;
+  onEditCancel(): void;
+  onEditSubmit(text: string): void;
+  onEndSession(): void;
+  onResume(): void;
+  onCornerCommit(corner: WidgetCorner): void;
+}
+
+export function GoalWidgetView(props: GoalWidgetViewProps) {
+  const { corner, dragging, startDrag, wasDragged } = useCornerDrag(props.corner, props.onCornerCommit);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const collapsedByPlayer = useRef(false);
+
+  // 플레이어 겹침 → pill 자동 축소, 벗어나면 복원 (설정 on일 때만)
+  useEffect(() => {
+    if (!props.autoCollapse || !props.playerRect) return;
+    const el = boxRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const p = props.playerRect;
+    const overlaps =
+      !(r.right < p.left || r.left > p.right || r.bottom < p.top || r.top > p.bottom);
+    if (overlaps && props.mode === "card") {
+      collapsedByPlayer.current = true;
+      props.onCollapse();
+    } else if (!overlaps && collapsedByPlayer.current && props.mode === "pill") {
+      collapsedByPlayer.current = false;
+      props.onExpand();
+    }
+  }, [props.playerRect, props.mode, props.autoCollapse, props.onCollapse, props.onExpand]);
+
+  const draggable = props.mode !== "edit" && !props.paused;
+  const beginDrag = (e: ReactPointerEvent) => {
+    if (draggable) startDrag(e);
+  };
+  const cardWidth = props.size === "small" ? "w-[240px]" : "w-[272px]";
+
+  let body: ReactNode;
+  if (props.mode === "pill") {
+    body = (
+      <div
+        className={`flex items-center gap-1.5 rounded-full py-1.5 pl-2 pr-1.5 shadow-card backdrop-blur ${
+          props.paused ? "bg-white/60" : "bg-white/95"
+        } ${props.highlight ? "ring-2 ring-goal" : ""}`}
+      >
+        {props.paused ? (
+          <button
+            type="button"
+            onClick={props.onResume}
+            className="flex items-center gap-1.5 rounded-full px-0.5 text-left"
+            aria-label="일시정지 해제"
+          >
+            <LogoMark size={22} />
+            <span className="text-[12px] font-semibold text-ink">일시정지 중 — 재개</span>
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              onPointerDown={beginDrag}
+              onClick={() => {
+                if (wasDragged()) return;
+                if (props.goalText) props.onExpand();
+                else props.onEditStart();
+              }}
+              className="flex min-w-0 cursor-grab items-center gap-1.5 rounded-full pl-0.5 pr-1 text-left active:cursor-grabbing"
+              aria-label={props.goalText ? `목적 펼치기: ${props.goalText}` : "목적 설정하기"}
+            >
+              <LogoMark size={22} />
+              <span className="truncate text-[12px] font-semibold text-ink">
+                {props.goalText ? shortGoal(props.goalText) : "목적 없음 — 눌러서 설정"}
+              </span>
+              <span aria-hidden className="text-[10px] text-ink-soft">
+                ▾
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={props.onHide}
+              aria-label="위젯 10분간 숨기기"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-soft hover:bg-black/10"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
+                <path d="M1.5 1.5 L8.5 8.5 M8.5 1.5 L1.5 8.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+          </>
+        )}
+      </div>
+    );
+  } else if (props.mode === "edit") {
+    body = <EditCard {...props} />;
+  } else {
+    body = (
+      <div
+        className={`relative rounded-[14px] bg-white/95 p-3.5 shadow-float backdrop-blur ${cardWidth} ${
+          props.highlight ? "ring-2 ring-goal" : ""
+        }`}
+      >
+        <div
+          onPointerDown={beginDrag}
+          title="드래그해서 코너로 옮길 수 있어요"
+          className="-mx-1 -mt-1 mb-2 flex cursor-grab items-center gap-1.5 rounded-lg px-1 py-0.5 active:cursor-grabbing"
+        >
+          <LogoMark size={22} />
+          <span className="text-[11px] font-bold tracking-wide text-ink-soft">지금의 목적</span>
+          <span className="ml-auto rounded-full bg-goal/20 px-1.5 py-0.5 text-[10px] font-semibold text-borderline-deep">
+            {props.goalSource ? sourceBadge[props.goalSource] : "출처 없음"}
+          </span>
+        </div>
+        <p className="text-[14px] font-bold leading-snug text-ink" title={props.goalText ? `${props.goalText} — ${props.goalSource ? sourceLabel[props.goalSource] : ""}` : undefined}>
+          {props.goalText ?? "목적 없음"}
+        </p>
+        <dl className="mt-2.5 space-y-1 text-[12px]">
+          <div className="flex justify-between">
+            <dt className="text-ink-soft">세션 경과</dt>
+            <dd className="font-semibold tabular-nums text-ink">{fmtElapsed(props.elapsedMs)}</dd>
+          </div>
+          <div className="flex justify-between">
+            <dt className="text-ink-soft">목적 부합 · 이탈</dt>
+            <dd className="font-semibold tabular-nums text-ongoal-deep">
+              {fmtDuration(props.onGoalMs)} · {props.driftCount}회
+            </dd>
+          </div>
+        </dl>
+        <div className="mt-2.5">
+          <div className="flex items-center justify-between text-[11px] font-semibold">
+            <span className="text-ink-soft">부합률 게이지</span>
+            <span className="tabular-nums text-ink">{fmtPercent(props.onGoalRatio)}</span>
+          </div>
+          <BandStackBar split={props.split} height={6} className="mt-1" />
+        </div>
+        <div className="mt-3 flex gap-1.5">
+          <button type="button" className={`${btnGhost} flex-1 py-1.5 text-[12px]`} onClick={props.onEditStart}>
+            목적 변경
+          </button>
+          <button type="button" className={`${btnGhostDanger} flex-1 py-1.5 text-[12px]`} onClick={props.onEndSession}>
+            세션 종료
+          </button>
+        </div>
+        {props.paused && (
+          <div className="absolute inset-0 flex items-center justify-center rounded-[14px] bg-white/70">
+            <button type="button" className={`${btnGoal} px-4`} onClick={props.onResume}>
+              재개
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={boxRef}
+      className="pointer-events-none absolute"
+      style={{ ...cornerStyle[corner], zIndex: OVERLAY_Z.widget }}
+    >
+      <div className={`pointer-events-auto ${dragging ? "" : "transition-[top,left,bottom,right] duration-200"}`}>
+        {body}
+      </div>
+    </div>
+  );
+}
+
+/** 편집 카드 — 50자 입력 + 최근 목적 칩 + 저장/취소 (FR-001 C) */
+function EditCard(props: GoalWidgetViewProps) {
+  const [draft, setDraft] = useState(props.goalText ?? "");
+  const submit = () => {
+    const v = draft.trim();
+    if (v) props.onEditSubmit(v);
+    else props.onEditCancel();
+  };
+  return (
+    <div className={`rounded-[14px] bg-white p-3.5 shadow-float ${props.size === "small" ? "w-[240px]" : "w-[272px]"}`}>
+      <div className="flex items-center gap-1.5">
+        <LogoMark size={22} />
+        <span className="text-[11px] font-bold tracking-wide text-ink-soft">목적 수정</span>
+        <span className="ml-auto tabular-nums text-[11px] text-ink-soft">
+          {draft.length}/{GOAL_MAX_LEN}
+        </span>
+      </div>
+      <input
+        autoFocus
+        value={draft}
+        maxLength={GOAL_MAX_LEN}
+        placeholder="이번 세션의 목적을 입력해요"
+        aria-label="목적 입력 (최대 50자)"
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            submit();
+          }
+          if (e.key === "Escape") props.onEditCancel();
+        }}
+        className={`${inputBase} mt-2.5`}
+      />
+      <p className="mt-1 text-[11px] leading-relaxed text-ink-soft">
+        입력하지 않고 검색해도 다음 검색어로 자동 설정돼요
+      </p>
+      {props.recentGoals.length > 0 && (
+        <div className="mt-2">
+          <p className="text-[11px] font-semibold text-ink-soft">추천 목적 (최근)</p>
+          <ul className="mt-1 flex flex-wrap gap-1.5">
+            {props.recentGoals.map((g) => (
+              <li key={g}>
+                <button
+                  type="button"
+                  onClick={() => setDraft(g)}
+                  className="rounded-full bg-goal/15 px-2 py-0.5 text-[11px] font-medium text-ink hover:bg-goal/25"
+                >
+                  {g}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="mt-3 flex gap-1.5">
+        <button type="button" className={`${btnGoal} flex-1 py-1.5 text-[12px]`} disabled={!draft.trim()} onClick={submit}>
+          저장
+        </button>
+        <button type="button" className={`${btnGhost} flex-1 py-1.5 text-[12px]`} onClick={props.onEditCancel}>
+          취소
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------- 컨테이너 (스토어 바인딩) ----------
+
+export function GoalWidget({ store }: { store: TtokbaroStore }) {
+  const phase = useStore(store, (s) => s.snapshot.state.phase);
+  const hiddenUntil = useStore(store, (s) => s.widgetHiddenUntil);
+  const showWidget = useStore(store, (s) => s.showWidget);
+  const [, forceTick] = useState(0);
+
+  // 숨김 만료 타이머 (10분)
+  useEffect(() => {
+    if (hiddenUntil <= Date.now()) return;
+    const id = window.setTimeout(() => {
+      showWidget();
+      forceTick((n) => n + 1);
+    }, hiddenUntil - Date.now());
+    return () => window.clearTimeout(id);
+  }, [hiddenUntil, showWidget]);
+
+  const goalCreatedAt = useStore(store, (s) => s.snapshot.state.goal?.createdAt ?? 0);
+  // 목적 갱신 감지 → 하이라이트 (자동 설정 포함)
+  const prevCreatedAt = useRef(0);
+  useEffect(() => {
+    if (goalCreatedAt === 0) {
+      prevCreatedAt.current = 0;
+      return;
+    }
+    if (prevCreatedAt.current !== 0 && goalCreatedAt !== prevCreatedAt.current) {
+      store.getState().markGoalHighlight();
+    }
+    prevCreatedAt.current = goalCreatedAt;
+  }, [goalCreatedAt, store]);
+
+  const highlightUntil = useStore(store, (s) => s.goalHighlightUntil);
+  const highlight = highlightUntil > Date.now();
+
+  const mode = useStore(store, (s) => s.widgetMode);
+  const settings = useStore(store, (s) => s.snapshot.settings);
+  const paused = useStore(store, selectPaused);
+  const goal = useStore(store, (s) => s.snapshot.state.goal);
+  const stats = useStore(store, (s) => s.snapshot.state.stats);
+  const daily = useStore(store, (s) => s.snapshot.daily);
+  const recentGoals = useStore(store, (s) => s.recentGoals);
+  const playerRect = useStore(store, (s) => s.playerRect);
+
+  if (phase === "idle" || hiddenUntil > Date.now()) return null;
+
+  return (
+    <GoalWidgetView
+      mode={mode}
+      corner={settings.widget.corner}
+      size={settings.widget.size}
+      autoCollapse={settings.widget.autoCollapse}
+      paused={paused}
+      highlight={highlight}
+      goalText={goal?.text ?? null}
+      goalSource={goal?.source ?? null}
+      elapsedMs={stats.watchMs}
+      onGoalMs={stats.onGoalMs}
+      driftCount={stats.driftCount}
+      onGoalRatio={stats.watchMs > 0 ? stats.onGoalMs / stats.watchMs : 0}
+      split={estimateSessionBands(stats.watchMs, stats.onGoalMs, todayBandsOf(daily))}
+      playerRect={playerRect}
+      recentGoals={recentGoals}
+      onExpand={() => store.getState().setWidgetMode("card")}
+      onCollapse={() => store.getState().setWidgetMode("pill")}
+      onHide={() => store.getState().hideWidget10min()}
+      onEditStart={() => store.getState().setWidgetMode("edit")}
+      onEditCancel={() => store.getState().setWidgetMode("pill")}
+      onEditSubmit={(text) => {
+        store.getState().setGoal(text, "manual");
+        store.getState().setWidgetMode("card");
+        store.getState().markGoalHighlight();
+      }}
+      onEndSession={() => store.getState().endSessionNow()}
+      onResume={() => store.getState().resume()}
+      onCornerCommit={(corner) =>
+        store.getState().updateSettings({ widget: { ...settings.widget, corner } })
+      }
+    />
+  );
+}

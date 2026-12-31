@@ -1,0 +1,171 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  buildNormalizePrompt,
+  buildSystemPrompt,
+  fallbackGoal,
+  normalizeGoal,
+  parseNormalizeResponse,
+} from "./normalizer";
+import { DEFAULT_SETTINGS, GOAL_MAX_LEN } from "./types";
+import type { Settings } from "./types";
+
+const settingsWithKey = (overrides: Partial<Settings> = {}): Settings => ({
+  ...DEFAULT_SETTINGS,
+  geminiApiKey: "test-key",
+  ...overrides,
+});
+
+const geminiJson = (text: string): unknown => ({
+  candidates: [{ content: { parts: [{ text }] }, finishReason: "STOP" }],
+});
+
+describe("buildNormalizePrompt", () => {
+  it("FR-002 판단 기준이 시스템 프롬프트에 포함된다", () => {
+    const { systemInstruction, userPrompt } = buildNormalizePrompt("리액트 튜토리얼");
+    expect(systemInstruction).toContain("원문을 그대로 채택");
+    expect(systemInstruction).toContain("한 줄 목적문");
+    expect(systemInstruction).toContain("불확실");
+    expect(systemInstruction).toContain(`${GOAL_MAX_LEN}자 이내`);
+    expect(userPrompt).toBe("리액트 튜토리얼");
+  });
+
+  it("buildSystemPrompt는 동일 프롬프트를 반환한다", () => {
+    expect(buildSystemPrompt()).toBe(buildNormalizePrompt("x").systemInstruction);
+  });
+});
+
+describe("parseNormalizeResponse", () => {
+  it("정상 응답 파싱", () => {
+    expect(parseNormalizeResponse(geminiJson("리액트 튜토리얼"))).toBe("리액트 튜토리얼");
+  });
+
+  it("따옴표·마침표·접두어 제거", () => {
+    expect(parseNormalizeResponse(geminiJson('"리액트 튜토리얼."'))).toBe("리액트 튜토리얼");
+    expect(parseNormalizeResponse(geminiJson("목적: 리액트 튜토리얼"))).toBe("리액트 튜토리얼");
+    expect(parseNormalizeResponse(geminiJson("`리액트 튜토리얼`"))).toBe("리액트 튜토리얼");
+  });
+
+  it("개행·공백 정리 후 한 줄화", () => {
+    expect(parseNormalizeResponse(geminiJson("리액트\n  튜토리얼"))).toBe("리액트 튜토리얼");
+  });
+
+  it(`${GOAL_MAX_LEN}자 초과 출력은 앞 ${GOAL_MAX_LEN}자 + "…"로 절단`, () => {
+    const parsed = parseNormalizeResponse(geminiJson("가".repeat(60)));
+    expect(parsed).toBe(`${"가".repeat(GOAL_MAX_LEN)}…`);
+  });
+
+  it("빈/형식 오류 응답 → null", () => {
+    expect(parseNormalizeResponse(geminiJson("   "))).toBeNull();
+    expect(parseNormalizeResponse(geminiJson('"  "'))).toBeNull();
+    expect(parseNormalizeResponse({})).toBeNull();
+    expect(parseNormalizeResponse({ candidates: [] })).toBeNull();
+    expect(parseNormalizeResponse(null)).toBeNull();
+    expect(parseNormalizeResponse({ candidates: [{ content: {} }] })).toBeNull();
+  });
+});
+
+describe("fallbackGoal", () => {
+  it("불용어 제거 + 원문 보존", () => {
+    const result = fallbackGoal("어떻게 리액트를 배우지?");
+    expect(result).toContain("리액트");
+    expect(result).not.toContain("어떻게");
+  });
+
+  it("빈 검색어 → 빈 문자열", () => {
+    expect(fallbackGoal("   ")).toBe("");
+  });
+
+  it(`${GOAL_MAX_LEN}자 초과 → 앞 ${GOAL_MAX_LEN}자 + "…"`, () => {
+    expect(fallbackGoal("가".repeat(60))).toBe(`${"가".repeat(GOAL_MAX_LEN)}…`);
+  });
+
+  it("정리 결과가 비면 원문을 유지한다", () => {
+    expect(fallbackGoal("뭐")).toBe("뭐");
+  });
+});
+
+describe("normalizeGoal", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("LLM 성공 → auto-search-llm, gemini-2.5-flash 엔드포인트 사용", async () => {
+    const calls: string[] = [];
+    const fetchMock: typeof fetch = async (input) => {
+      calls.push(String(input));
+      return { ok: true, json: async () => geminiJson("리액트 튜토리얼") } as unknown as Response;
+    };
+    const result = await normalizeGoal("react tutorial 어떻게 찾지?", settingsWithKey(), fetchMock);
+    expect(result).toEqual({ text: "리액트 튜토리얼", source: "auto-search-llm" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("models/gemini-2.5-flash:generateContent");
+    expect(calls[0]).toContain("key=test-key");
+  });
+
+  it("LLM 파싱 실패(빈 candidates) → 키워드 폴백(auto-search-raw)", async () => {
+    const fetchMock: typeof fetch = async () =>
+      ({ ok: true, json: async () => ({}) }) as unknown as Response;
+    const result = await normalizeGoal("리액트 튜토리얼", settingsWithKey(), fetchMock);
+    expect(result).toEqual({ text: "리액트 튜토리얼", source: "auto-search-raw" });
+  });
+
+  it("HTTP 오류 → 폴백", async () => {
+    const fetchMock: typeof fetch = async () =>
+      ({ ok: false, status: 500 }) as unknown as Response;
+    const result = await normalizeGoal("리액트 튜토리얼", settingsWithKey(), fetchMock);
+    expect(result).toEqual({ text: "리액트 튜토리얼", source: "auto-search-raw" });
+  });
+
+  it("타임아웃 3초(AbortController) → 폴백", async () => {
+    vi.useFakeTimers();
+    const fetchMock: typeof fetch = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal ?? null;
+        if (signal !== null) {
+          signal.addEventListener("abort", () => reject(new Error("aborted")));
+        }
+      });
+    const pending = normalizeGoal("리액트 튜토리얼", settingsWithKey(), fetchMock);
+    await vi.advanceTimersByTimeAsync(3100);
+    const result = await pending;
+    expect(result).toEqual({ text: "리액트 튜토리얼", source: "auto-search-raw" });
+  });
+
+  it("API 키가 없으면 fetch를 호출하지 않고 폴백", async () => {
+    let called = false;
+    const fetchMock: typeof fetch = (async () => {
+      called = true;
+      throw new Error("should not be called");
+    }) as typeof fetch;
+    const result = await normalizeGoal(
+      "리액트 튜토리얼",
+      { ...DEFAULT_SETTINGS, geminiApiKey: "" },
+      fetchMock,
+    );
+    expect(called).toBe(false);
+    expect(result).toEqual({ text: "리액트 튜토리얼", source: "auto-search-raw" });
+  });
+
+  it("llmNormalize=false이면 fetch를 호출하지 않고 폴백", async () => {
+    let called = false;
+    const fetchMock: typeof fetch = (async () => {
+      called = true;
+      throw new Error("should not be called");
+    }) as typeof fetch;
+    const result = await normalizeGoal(
+      "리액트 튜토리얼",
+      settingsWithKey({ llmNormalize: false }),
+      fetchMock,
+    );
+    expect(called).toBe(false);
+    expect(result.source).toBe("auto-search-raw");
+  });
+
+  it("빈 검색어 → 빈 목적(raw), fetch 호출 없음", async () => {
+    const fetchMock: typeof fetch = async () => {
+      throw new Error("should not be called");
+    };
+    const result = await normalizeGoal("   ", settingsWithKey(), fetchMock);
+    expect(result).toEqual({ text: "", source: "auto-search-raw" });
+  });
+});

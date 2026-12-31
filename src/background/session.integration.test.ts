@@ -1,0 +1,217 @@
+/**
+ * 통합 계약 보강분 테스트 — SessionManager에 추가된:
+ * 1. video-changed.action 행동 신호(추천 체인/자동재생/freshSearch) 보정
+ * 2. RuntimeState.pausedUntil (popup 10분 일시정지 표시)
+ * 3. watch-tick band의 일간 3색 집계(STORAGE_KEYS.dailyBands)
+ * 4. SessionLog.lastActivityAt 기록 + 무활동 역산 종료·SW 재시작 복구 정확도
+ */
+import { describe, expect, it } from "vitest";
+import { InMemoryStorage, TtokbaroStore } from "../core/storage";
+import { SESSION_INACTIVITY_MS, STORAGE_KEYS } from "../core/types";
+import type { BackgroundMessage, VideoActionSignals } from "../core/types";
+import { SessionManager } from "./session";
+
+const T0 = Date.now();
+const MIN = 60 * 1000;
+
+interface Harness {
+  manager: SessionManager;
+  store: TtokbaroStore;
+  sent: BackgroundMessage[];
+  replies: BackgroundMessage[];
+  reply: (msg: BackgroundMessage) => void;
+  advance: (ms: number) => void;
+}
+
+function makeHarness(): Harness {
+  let t = T0;
+  let seq = 0;
+  const store = new TtokbaroStore(new InMemoryStorage());
+  const sent: BackgroundMessage[] = [];
+  const manager = new SessionManager(
+    store,
+    (msg) => sent.push(msg),
+    {
+      now: () => t,
+      normalizeQuery: async () => ({ text: "리액트 튜토리얼", source: "auto-search-llm" }),
+      newId: () => `sid-${(seq += 1)}`,
+    },
+  );
+  const replies: BackgroundMessage[] = [];
+  return {
+    manager,
+    store,
+    sent,
+    replies,
+    reply: (msg) => replies.push(msg),
+    advance: (ms) => {
+      t += ms;
+    },
+  };
+}
+
+/** 목적(리액트 튜토리얼)과 부분 일치하는 영상 — 기본 점수 36점으로 보정(-20/-10)이 절단 없이 측정된다 */
+const mixVideo = { videoId: "mix1", title: "리액트 고양이", channel: "냥TV", tags: ["리액트"] };
+
+const lastAssessmentScore = (h: Harness): number => {
+  const reply = h.replies[h.replies.length - 1] as Extract<
+    BackgroundMessage,
+    { type: "drift-assessment-result" }
+  >;
+  expect(reply.type).toBe("drift-assessment-result");
+  return reply.assessment.score;
+};
+
+describe("video-changed.action 행동 신호 (FR-003 ±보정)", () => {
+  it("recommendChain 2회 → -20, autoplay → -10이 점수에 반영된다", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    const scoreOf = async (videoId: string, action?: VideoActionSignals): Promise<number> => {
+      await h.manager.handleMessage(
+        { type: "video-changed", signal: { ...mixVideo, videoId }, action },
+        h.reply,
+      );
+      return lastAssessmentScore(h);
+    };
+
+    const base = await scoreOf("v1");
+    const chained = await scoreOf("v2", { recommendChain: 2, autoplay: false, freshSearch: false });
+    expect(base - chained).toBe(20);
+    const auto = await scoreOf("v3", { recommendChain: 0, autoplay: true, freshSearch: false });
+    expect(base - auto).toBe(10);
+  });
+
+  it("action.freshSearch=false여도 background의 15분 유추는 유지된다(+10 취소 불가)", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "video-changed", signal: mixVideo }, h.reply);
+    const inferred = lastAssessmentScore(h); // 검색 직후 — 유추 +10 포함
+    await h.manager.handleMessage(
+      { type: "video-changed", signal: { ...mixVideo, videoId: "v2" }, action: { recommendChain: 0, autoplay: false, freshSearch: false } },
+      h.reply,
+    );
+    // content가 false로 보내도 같은 조건이므로 점수가 같다(유추 유지)
+    expect(lastAssessmentScore(h)).toBe(inferred);
+  });
+});
+
+describe("RuntimeState.pausedUntil (popup 일시정지 표시)", () => {
+  it("pauseUntil로 저장·반영되고 refreshPausedUntil로 외부 변경을 따라간다", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    expect(h.manager.getState().pausedUntil).toBe(0);
+
+    await h.manager.pauseUntil(T0 + 10 * MIN);
+    expect(h.manager.getState().pausedUntil).toBe(T0 + 10 * MIN);
+    expect(await h.store.getPausedUntil()).toBe(T0 + 10 * MIN);
+    // popup [10분 일시정지] 응답도 갱신된 상태를 돌려준다
+    expect(h.sent.at(-1)).toMatchObject({ type: "state-changed", state: { pausedUntil: T0 + 10 * MIN } });
+
+    // popup [재개] — 페이지가 스토리지를 직접 되돌리는 시나리오
+    await h.store.setPausedUntil(0);
+    await h.manager.refreshPausedUntil();
+    expect(h.manager.getState().pausedUntil).toBe(0);
+  });
+
+  it("init 시 저장된 pausedUntil을 상태에 반영한다", async () => {
+    const h = makeHarness();
+    await h.store.setPausedUntil(T0 + 5 * MIN);
+    await h.manager.init();
+    expect(h.manager.getState().pausedUntil).toBe(T0 + 5 * MIN);
+  });
+});
+
+describe("일간 3색 집계 (STORAGE_KEYS.dailyBands)", () => {
+  it("watch-tick의 band가 하루 단위로 누적·저장된다", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 60000 }, h.reply);
+    const first = await h.store.getDailyBands();
+    expect(first).toHaveLength(1);
+    expect(first[0].onGoalMs).toBe(60000);
+    expect(first[0].borderlineMs).toBe(0);
+    expect(first[0].driftMs).toBe(0);
+
+    // 배치 저장 주기(5초) 경과 후 다른 band 누적
+    h.advance(6 * 1000);
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "drift", ms: 30000 }, h.reply);
+    const second = await h.store.getDailyBands();
+    expect(second).toHaveLength(1);
+    expect(second[0].driftMs).toBe(30000);
+
+    // 저장 주기 안쪽 tick은 세션 종료 시 flush된다
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "borderline", ms: 5000 }, h.reply);
+    await h.manager.endSession("user");
+    const third = await h.store.getDailyBands();
+    expect(third[0].borderlineMs).toBe(5000);
+    expect(third[0].onGoalMs + third[0].borderlineMs + third[0].driftMs).toBe(95000);
+  });
+
+  it("band가 null인 watch-tick은 일간 집계에 반영하지 않는다", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: null, ms: 30000 }, h.reply);
+    expect(await h.store.getDailyBands()).toHaveLength(0);
+    // watchMs는 누적된다
+    expect(h.manager.getState().stats.watchMs).toBe(30000);
+  });
+});
+
+describe("SessionLog.lastActivityAt (역산 종료·복구 정확도)", () => {
+  it("마지막 활동 시각을 기록하고 무활동 종료 시 endedAt로 역산한다", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    h.advance(5 * MIN);
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 1000 }, h.reply);
+
+    const open = await h.store.getSessionLogs();
+    expect(open).toHaveLength(1);
+    expect(open[0].endedAt).toBeNull();
+    expect(open[0].lastActivityAt).toBe(T0 + 5 * MIN);
+
+    // 30분 무활동 후 다음 활동 → endedAt = lastActivityAt
+    h.advance(SESSION_INACTIVITY_MS);
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v2", band: null, ms: 1000 }, h.reply);
+    const after = await h.store.getSessionLogs();
+    const closed = after.find((l) => l.sessionId === open[0].sessionId);
+    expect(closed?.endedAt).toBe(T0 + 5 * MIN);
+    expect(closed?.watchMs).toBe(1000);
+  });
+
+  it("SW 재시작 복구 시 lastActivityAt으로 정확히 역산 종료한다", async () => {
+    const startedAt = T0 - 10 * MIN;
+    const lastActivityAt = T0 - 2 * MIN;
+    const h = makeHarness();
+    await h.store.appendSessionLog({
+      sessionId: "sid-open",
+      goal: "리액트",
+      goalSource: "manual",
+      startedAt,
+      endedAt: null,
+      watchMs: 5000,
+      onGoalMs: 5000,
+      driftCount: 0,
+      returnedCount: 0,
+      maxDriftMs: 0,
+      lastActivityAt,
+    });
+    await h.manager.init(); // 최근 세션 인수
+    expect(h.manager.getState().sessionId).toBe("sid-open");
+
+    h.advance(40 * MIN); // 마지막 활동에서 42분 경과
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: null, ms: 1000 }, h.reply);
+    const logs = await h.store.getSessionLogs();
+    expect(logs.find((l) => l.sessionId === "sid-open")?.endedAt).toBe(lastActivityAt);
+    expect(h.manager.getState().sessionId).toBe("sid-1"); // 새 세션 개설
+  });
+
+  it("STORAGE_KEYS.dailyBands 키가 계약에 존재한다", () => {
+    expect(STORAGE_KEYS.dailyBands).toBe("ttokbaro:daily-bands");
+  });
+});
