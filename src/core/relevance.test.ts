@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assessRelevance, bandOf } from "./relevance";
+import { assessRelevance, bandOf, dedupeChannelName } from "./relevance";
 import type { Goal, VideoSignal } from "./types";
 
 const goal: Goal = { text: "react tutorial", source: "auto-search-raw", createdAt: 0 };
@@ -146,5 +146,27 @@ describe("bandOf", () => {
     expect(bandOf(54)).toBe("borderline");
     expect(bandOf(35)).toBe("borderline");
     expect(bandOf(34)).toBe("drift");
+  });
+});
+
+// ---------- F-7 — 채널명 중복 표기 정리 ----------
+
+describe("dedupeChannelName (F-7)", () => {
+  it("전체 이름이 두 번 이어 붙은 중복을 한 번으로 줄인다", () => {
+    expect(dedupeChannelName("코딩애플 코딩애플")).toBe("코딩애플");
+    expect(dedupeChannelName("크랩 KLAB 크랩 KLAB")).toBe("크랩 KLAB");
+  });
+
+  it("연속 단어 중복도 제거한다", () => {
+    expect(dedupeChannelName("냥TV 냥TV")).toBe("냥TV");
+    expect(dedupeChannelName("노마드 코더 코더")).toBe("노마드 코더");
+  });
+
+  it("정상 채널명은 그대로 유지하고 공백만 정리한다", () => {
+    expect(dedupeChannelName("  코딩애플  ")).toBe("코딩애플");
+    expect(dedupeChannelName("크랩 KLAB")).toBe("크랩 KLAB");
+    expect(dedupeChannelName("")).toBe("");
+    // 단어가 서로 다르면 절반 분할로 오판하지 않는다
+    expect(dedupeChannelName("코딩 애플")).toBe("코딩 애플");
   });
 });

@@ -21,6 +21,12 @@
   --color-drift-deep: #c5221f; /* 밝은 배경 위 이탈 텍스트 */
   --color-action-deep: #1967d2; /* 밝은 배경 위 링크/액션 텍스트 */
 
+  /* V-1 버튼 배경용 진한 변형 — 흰색 라벨과 AA(4.5:1 이상) 충족.
+     상태 표시용 3색(ongoal/borderline/drift)·구글블루(action)는 그대로 상태/그래프에만 쓴다 */
+  --color-btn-action: #1a73e8; /* 흰 텍스트 대비 4.56:1 */
+  --color-btn-danger: #c5221f; /* 흰 텍스트 대비 5.90:1 */
+  --color-btn-success: #188038; /* 흰 텍스트 대비 5.04:1 */
+
   /* 시스템 산세리프 — Apple SD Gothic Neo 우선 (한국어 카피) */
   --font-sans: "Apple SD Gothic Neo", "AppleSDGothicNeo", "Noto Sans KR", "Malgun Gothic",
     "맑은 고딕", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;

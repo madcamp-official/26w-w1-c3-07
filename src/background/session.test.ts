@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { InMemoryStorage, TtokbaroStore } from "../core/storage";
 import { SESSION_INACTIVITY_MS, STORAGE_KEYS, RELEVANCE_THRESHOLDS } from "../core/types";
 import type { BackgroundMessage, DriftAssessment } from "../core/types";
-import { SessionManager } from "./session";
+import { isSignalReliable, SessionManager } from "./session";
 
 /** 실제 시계 기준(프루닝이 Date.now를 쓰므로) 근처의 가짜 시각 */
 const T0 = Date.now();
@@ -433,5 +433,84 @@ describe("SessionManager — 기타 메시지", () => {
       h.reply,
     );
     expect(h.replies).toHaveLength(1);
+  });
+});
+
+// ---------- F-5 — 신호 수집 실패 세션의 이탈 로그 오염 방지 ----------
+
+describe("SessionManager — isSignalReliable (F-5)", () => {
+  it("폴백 제목(\"(616) YouTube\")·빈 채널·신호 없음은 신뢰할 수 없다", () => {
+    expect(isSignalReliable(null)).toBe(false);
+    expect(isSignalReliable({ videoId: "v", title: "(616) YouTube", channel: "냥TV", tags: [] })).toBe(false);
+    expect(isSignalReliable({ videoId: "v", title: "고양이", channel: "", tags: [] })).toBe(false);
+    expect(isSignalReliable({ videoId: "v", title: "", channel: "냥TV", tags: [] })).toBe(false);
+    expect(isSignalReliable(catVideo)).toBe(true);
+  });
+
+  it("신호 수집 실패 상태의 drift-started는 로그·경고 없이 보류한다(fail-open)", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    // SPA 전환 직후 신호 수집 실패 — 탭 제목 폴백만 남은 상태
+    await h.manager.handleMessage(
+      { type: "video-changed", signal: { videoId: "v", title: "(616) YouTube", channel: "", tags: [] } },
+      h.reply,
+    );
+    const before = (await h.store.getDriftEvents()).length;
+    await h.manager.handleMessage(
+      {
+        type: "drift-started",
+        assessment: { score: 5, band: "drift", reasons: [], videoId: "v" },
+      },
+      h.reply,
+    );
+    expect(await h.store.getDriftEvents()).toHaveLength(before); // 로그 미기록
+    expect(showWarnings(h.sent)).toHaveLength(0); // 경고 없음
+    const state = h.manager.getState();
+    expect(state.stats.driftCount).toBe(0); // 이탈 확정하지 않음
+  });
+});
+
+// ---------- F-4 — 설정 변경 직후 첫 판정에 이전 엄격도가 적용되는 경주 ----------
+
+describe("SessionManager — 초기화 전 메시지 처리 (F-4)", () => {
+  it("init이 완료되기 전 초기 메시지도 저장된 최신 설정으로 응답한다", async () => {
+    const store = new TtokbaroStore(
+      new InMemoryStorage({
+        [STORAGE_KEYS.settings]: { strictness: "strict", l1Enabled: true, l2Enabled: true, l3Enabled: true },
+      }),
+    );
+    const manager = new SessionManager(store, () => {}, { now: () => T0, newId: () => "sid-f4" });
+    const initPromise = manager.init(); // SW 기동 직후 — 완료를 기다리지 않는다
+    const replies: BackgroundMessage[] = [];
+    await manager.handleMessage({ type: "get-settings" }, (m) => replies.push(m));
+    const reply = replies[0] as Extract<BackgroundMessage, { type: "settings-changed" }>;
+    expect(reply.settings.strictness).toBe("strict"); // 기본값(basic)이 아닌 저장값
+    await initPromise;
+  });
+
+  it("init 완료를 기다린 첫 drift-started는 저장된 엄격도로 경고 단계를 정한다", async () => {
+    const store = new TtokbaroStore(
+      new InMemoryStorage({
+        [STORAGE_KEYS.settings]: { strictness: "strict", l1Enabled: true, l2Enabled: true, l3Enabled: true },
+      }),
+    );
+    const sent: BackgroundMessage[] = [];
+    const manager = new SessionManager(store, (m) => sent.push(m), {
+      now: () => T0,
+      normalizeQuery: async () => ({ text: "리액트 튜토리얼", source: "auto-search-llm" }),
+      newId: () => "sid-f4b",
+    });
+    void manager.init(); // 미완료 상태에서 메시지 유입
+    const reply = (): void => {};
+    await manager.handleMessage({ type: "search-detected", query: "react" }, reply);
+    await manager.handleMessage({ type: "video-changed", signal: catVideo }, reply);
+    await manager.handleMessage(
+      { type: "drift-started", assessment: { score: 5, band: "drift", reasons: [], videoId: "cat1" } },
+      reply,
+    );
+    const warnings = showWarnings(sent);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0].level).toBe(2); // strict 첫 이탈 = L2 (basic이면 L1)
   });
 });

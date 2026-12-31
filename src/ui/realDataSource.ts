@@ -166,9 +166,18 @@ export function createRealDataSource(): TtokbaroDataSource & RealDataSourceExtra
 
   function handleBackgroundMessage(msg: BackgroundMessage): void {
     switch (msg.type) {
-      case "state-changed":
-        commit({ state: msg.state });
+      case "state-changed": {
+        // F-3 — RuntimeState.pausedUntil을 최상위 스냅샷 필드에도 반영한다.
+        // selectPaused(store.ts)는 snapshot.pausedUntil을 보므로, 팝업의 [10분 일시정지]
+        // 브로드캐스트가 열린 유튜브 탭에 즉시 반영된다.
+        const changedPausedUntil = msg.state.pausedUntil !== snapshot.pausedUntil;
+        commit({
+          state: msg.state,
+          ...(changedPausedUntil ? { pausedUntil: msg.state.pausedUntil } : {}),
+        });
+        if (changedPausedUntil) schedulePauseExpiry(msg.state.pausedUntil);
         return;
+      }
       case "settings-changed":
         commit({ settings: msg.settings });
         return;
@@ -413,14 +422,9 @@ export function createRealDataSource(): TtokbaroDataSource & RealDataSourceExtra
       if (trimmed === "") {
         return { ok: false, message: "키가 비어 있어요. 발급 링크에서 만들어 주세요." };
       }
-      try {
-        const ok = await pingGemini(trimmed);
-        return ok
-          ? { ok: true, message: "연결 성공! 똑똑이가 확인했어요." }
-          : { ok: false, message: "연결 실패 — 키를 다시 확인해 주세요." };
-      } catch {
-        return { ok: false, message: "네트워크 오류예요. 잠시 후 다시 시도해 주세요." };
-      }
+      // F-8 — pingGemini가 예외를 삼키고 사유(모델/키/네트워크)를 구분한 메시지를 돌려준다
+      const result = await pingGemini(trimmed);
+      return { ok: result.ok, message: result.message };
     },
 
     showOnboardingAgain() {

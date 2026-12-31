@@ -235,6 +235,10 @@ export const STORAGE_KEYS = {
   pausedUntil: "ttokbaro:paused-until",
   /** 일간 3색 집계: DailyBands[] (dayStart 오름차순, 최대 14일) */
   dailyBands: "ttokbaro:daily-bands",
+  /** 위젯 10분 숨김 해제 시각: epoch ms — 새로고침 후에도 유지 (F-6) */
+  widgetHiddenUntil: "ttokbaro:widget-hidden-until",
+  /** 유튜브 홈 검색 안내 pill 1회 닫음 플래그: boolean (U-17) */
+  searchHintDismissed: "ttokbaro:search-hint-dismissed",
   /** 스키마 버전: number */
   schemaVersion: "ttokbaro:schema-version",
 } as const;

@@ -40,6 +40,30 @@ export function normalizeChannelName(channel: string): string {
   return channel.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+/**
+ * 유튜브 DOM 수집에서 생기는 채널명 중복을 정리한다 (F-7).
+ * 예: "코딩애플 코딩애플" → "코딩애플", "크랩 KLAB 크랩 KLAB" → "크랩 KLAB"
+ * ① 전체 이름이 두 번 이어 붙은 형태(짝수 단어, 앞뒤 절반이 동일)를 한 번으로 줄이고
+ * ② 그래도 남은 연속 단어 중복(“KLAB KLAB”)을 제거한다.
+ */
+export function dedupeChannelName(channel: string): string {
+  const normalized = channel.replace(/\s+/g, " ").trim();
+  if (normalized === "") return "";
+  const words = normalized.split(" ");
+  if (words.length % 2 === 0) {
+    const half = words.length / 2;
+    const first = words.slice(0, half).join(" ");
+    const second = words.slice(half).join(" ");
+    if (first === second) return first;
+  }
+  const deduped: string[] = [];
+  for (const word of words) {
+    if (deduped.length > 0 && deduped[deduped.length - 1] === word) continue;
+    deduped.push(word);
+  }
+  return deduped.join(" ");
+}
+
 /** 임계(RELEVANCE_THRESHOLDS) 기준 밴드 판정 */
 export function bandOf(score: number): DriftAssessment["band"] {
   if (score >= RELEVANCE_THRESHOLDS.onGoal) return "on-goal";

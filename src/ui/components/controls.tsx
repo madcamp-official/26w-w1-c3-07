@@ -9,7 +9,7 @@ import { useState, type ReactNode } from "react";
 export const btnBase =
   "inline-flex items-center justify-center gap-1 rounded-xl px-3 py-2 text-[13px] font-semibold transition-[filter,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-action disabled:cursor-not-allowed disabled:opacity-40";
 
-export const btnPrimary = `${btnBase} bg-action text-white hover:brightness-110`;
+export const btnPrimary = `${btnBase} bg-btn-action text-white hover:brightness-110`;
 export const btnGoal = `${btnBase} bg-goal text-ink hover:brightness-95`;
 export const btnGhost = `${btnBase} bg-black/5 text-ink hover:bg-black/10`;
 export const btnGhostDanger = `${btnBase} bg-drift/10 text-drift-deep hover:bg-drift/20`;

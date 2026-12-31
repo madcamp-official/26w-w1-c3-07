@@ -39,7 +39,7 @@ export function SessionEndBannerView({ log, onViewReport, onClose }: SessionEndB
           <div className="min-w-0">
             <p className="text-[14px] font-bold text-ink">세션 종료! 잘 다녀왔어요</p>
             <p className="mt-0.5 truncate text-[12px] text-ink-soft">
-              {fmtDuration(log.watchMs)} 중 {fmtDuration(log.onGoalMs)}을 목적으로 시청 ({fmtPercent(ratio)})
+              {fmtDuration(log.watchMs)} 중 목적 시청 {fmtDuration(log.onGoalMs)} ({fmtPercent(ratio)})
             </p>
           </div>
         </div>

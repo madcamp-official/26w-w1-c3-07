@@ -3,11 +3,16 @@
  *
  * 문서 §9 z-index: 온보딩 > L3 > L2 > 위젯 > 배너 > L1 토스트 > 유튜브 UI.
  * 루트 자체는 pointer-events: none이며, 각 화면의 카드만 pointer-events를 받는다.
+ *
+ * F-2 — 각 오버레이를 에러 바운더리로 격리한다. 한 오버레이의 렌더 크래시가
+ * React 루트 전체 언마운트(오버레이 공백)로 번지지 않게 하고, 콘솔에 경고를 남긴다.
  */
 import { useStore } from "zustand";
 import type { TtokbaroStore } from "../store";
 import { GoalWidget } from "./GoalWidget";
 import { Onboarding } from "./Onboarding";
+import { OverlayErrorBoundary } from "./OverlayErrorBoundary";
+import { SearchHint } from "./SearchHint";
 import { SessionEndBanner } from "./SessionEndBanner";
 import { WarningDialog } from "./WarningDialog";
 import { WarningGate } from "./WarningGate";
@@ -30,12 +35,37 @@ export function OverlayRoot({ store }: { store: TtokbaroStore }) {
 
   return (
     <>
-      {warningLevel === 1 && <WarningToast store={store} />}
-      {hasEndBanner && <SessionEndBanner store={store} />}
-      <GoalWidget store={store} />
-      {warningLevel === 2 && <WarningDialog store={store} />}
-      {warningLevel === 3 && <WarningGate store={store} />}
-      {onboardingStep > 0 && <Onboarding store={store} />}
+      {warningLevel === 1 && (
+        <OverlayErrorBoundary label="L1 토스트">
+          <WarningToast store={store} />
+        </OverlayErrorBoundary>
+      )}
+      {hasEndBanner && (
+        <OverlayErrorBoundary label="세션 종료 배너">
+          <SessionEndBanner store={store} />
+        </OverlayErrorBoundary>
+      )}
+      <OverlayErrorBoundary label="목적 위젯">
+        <GoalWidget store={store} />
+      </OverlayErrorBoundary>
+      <OverlayErrorBoundary label="검색 안내 pill">
+        <SearchHint store={store} />
+      </OverlayErrorBoundary>
+      {warningLevel === 2 && (
+        <OverlayErrorBoundary label="L2 확인창">
+          <WarningDialog store={store} />
+        </OverlayErrorBoundary>
+      )}
+      {warningLevel === 3 && (
+        <OverlayErrorBoundary label="L3 게이트">
+          <WarningGate store={store} />
+        </OverlayErrorBoundary>
+      )}
+      {onboardingStep > 0 && (
+        <OverlayErrorBoundary label="온보딩">
+          <Onboarding store={store} />
+        </OverlayErrorBoundary>
+      )}
     </>
   );
 }

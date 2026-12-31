@@ -22,6 +22,7 @@ import { createRealDataSource, type RealDataSourceExtras } from "../ui/realDataS
 import { createTtokbaroStore, type PlayerRect, type TtokbaroStore } from "../ui/store";
 import type { TtokbaroDataSource } from "../ui/store";
 import { mountOverlays } from "./ui/mount";
+import { dedupeChannelName } from "../core/relevance";
 import type {
   DriftAssessment,
   VideoActionSignals,
@@ -38,6 +39,8 @@ const AUTOPLAY_WINDOW_MS = 3 * 1000;
 const SIGNAL_RETRY_MAX = 10;
 /** [목적으로 돌아가기] 응답을 background에 보낸 뒤 이동하기까지의 여유 */
 const RETURN_NAVIGATE_DELAY_MS = 200;
+/** 같은 검색어 재검색 시 목적 재설정 대우 최소 간격 (U-1) */
+const SAME_QUERY_REDETECT_MS = 60 * 1000;
 
 /** 사이드바/엔드스크린 등 '추천으로 이어지는 클릭' 판정 셀렉터 (FR-003 행동 신호) */
 const RECOMMEND_SELECTOR = [
@@ -87,7 +90,8 @@ function readChannelName(): string {
   const el =
     document.querySelector<HTMLElement>("#channel-name") ??
     document.querySelector<HTMLElement>("ytd-channel-name");
-  return el?.textContent?.trim().replace(/\s+/g, " ") ?? "";
+  // F-7 — DOM 수집 단계에서 채널명 반복("코딩애플 코딩애플")을 정리한다
+  return dedupeChannelName(el?.textContent ?? "");
 }
 
 function readVideoTags(): string[] {
@@ -166,15 +170,33 @@ let lastUserClickAt = 0;
 let lastSearchAt: number | null = null;
 let lastSearchQuery: string | null = null;
 let lastSearchUrl: string | null = null;
+/** search-detected를 마지막으로 보낸 시각 — 같은 검색어 재설정 간격 판정용 (U-1) */
+let lastSearchSentAt = 0;
 
 // ---------- 검색/영상 변화 감지 ----------
 
-function detectSearch(): void {
+/**
+ * 검색 감지 — /results?search_query= 파싱.
+ * @param viaNavigation 유튜브 SPA 내비게이션(yt-navigate-finish) 경유 여부.
+ * 같은 검색어 재검색(U-1)은 내비게이션일 때만 다시 보낸다 — 1초 폴링이
+ * 같은 페이지에 앉아 있는 동안 LLM 정제를 반복 호출하는 것을 막는다.
+ */
+function detectSearch(viaNavigation = false): void {
   const query = parseSearchQuery(window.location.href);
-  if (query === null || query === lastSearchQuery) return;
+  if (query === null) return;
+  const nowMs = Date.now();
+  if (query === lastSearchQuery) {
+    // U-1 — 같은 검색어 재검색: 세션에 목적이 없거나(세션 종료·수동 종료 직후)
+    // 마지막 검색에서 SAME_QUERY_REDETECT_MS가 지났으면 목적을 다시 설정한다
+    if (!viaNavigation) return;
+    const goal = store.getState().snapshot.state.goal;
+    const elapsedOk = lastSearchSentAt !== 0 && nowMs - lastSearchSentAt >= SAME_QUERY_REDETECT_MS;
+    if (goal !== null && !elapsedOk) return;
+  }
   lastSearchQuery = query;
   lastSearchUrl = window.location.href;
-  lastSearchAt = Date.now();
+  lastSearchAt = nowMs;
+  lastSearchSentAt = nowMs;
   recommendChain = 0; // 새 검색 → 추천 체인 리셋
   dataSource.sendContentMessage({ type: "search-detected", query });
 }
@@ -284,6 +306,13 @@ store.subscribe((state) => {
   } else if (level !== 3 && gateActive) {
     gateActive = false;
     dataSource.sendContentMessage({ type: "pause-toggle", paused: false });
+    // U-5 — [그래도 볼래요] 통과(사용자 클릭 경로) 직후 재생을 재개한다.
+    // play() 실패(자동재생 정책 등)는 사용자가 직접 재생하면 되므로 조용히 무시한다.
+    try {
+      void activeVideoElement()?.play().catch(() => {});
+    } catch {
+      // 재개 실패 — 게이트 해제 자체는 유지
+    }
   }
 });
 
@@ -312,7 +341,7 @@ function boot(): void {
 
   // YouTube SPA 내비게이션 이벤트 + 1초 URL 폴링 폴백
   document.addEventListener("yt-navigate-finish", () => {
-    detectSearch();
+    detectSearch(true); // 재내비게이션 = 재검색·복귀 가능성 — 같은 검색어 재설정 검사 (U-1)
     detectVideoChange();
   });
   window.setInterval(() => {

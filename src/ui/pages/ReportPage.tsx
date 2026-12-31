@@ -82,7 +82,9 @@ function DailyView({ store }: { store: TtokbaroStore }) {
               return (
                 <li key={s.sessionId} className="flex items-center gap-3 rounded-xl bg-black/[.03] px-3 py-2 text-[12px]">
                   <span className="tabular-nums text-ink-soft">{fmtClock(s.startedAt)}</span>
-                  <span className="min-w-0 flex-1 truncate font-medium text-ink">{s.goal}</span>
+                  <span className="min-w-0 flex-1 truncate font-medium text-ink">
+                    {s.goal === "" ? <span className="text-ink-soft">—</span> : s.goal}
+                  </span>
                   <span className="tabular-nums text-ink-soft">{fmtDuration(s.watchMs)}</span>
                   <span className={`tabular-nums font-semibold ${r >= 0.55 ? "text-ongoal-deep" : r >= 0.35 ? "text-borderline-deep" : "text-drift-deep"}`}>
                     {fmtPercent(r)}
@@ -176,8 +178,10 @@ function DriftLogTable({ store }: { store: TtokbaroStore }) {
                 <tr key={`${e.sessionId}-${e.at}`} className="border-t border-line">
                   <td className="py-2 pr-2 tabular-nums text-ink-soft">{fmtClock(e.at)}</td>
                   <td className="py-2 pr-2">
-                    <span className="block max-w-[240px] truncate font-medium text-ink">{e.videoTitle}</span>
-                    <span className="block text-[11px] text-ink-soft">{e.channel}</span>
+                    <span className="block max-w-[240px] truncate font-medium text-ink">
+                      {e.videoTitle === "" ? <span className="text-ink-soft">—</span> : e.videoTitle}
+                    </span>
+                    <span className="block text-[11px] text-ink-soft">{e.channel === "" ? "—" : e.channel}</span>
                   </td>
                   <td className={`py-2 pr-2 tabular-nums font-semibold ${bandTextClass[bandOfScore(e.score)]}`}>
                     {e.score}%

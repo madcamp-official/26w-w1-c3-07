@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  GEMINI_MODEL,
+  GeminiHttpError,
   buildNormalizePrompt,
   buildSystemPrompt,
   fallbackGoal,
   normalizeGoal,
   parseNormalizeResponse,
+  pingGemini,
 } from "./normalizer";
 import { DEFAULT_SETTINGS, GOAL_MAX_LEN } from "./types";
 import type { Settings } from "./types";
@@ -89,7 +92,7 @@ describe("normalizeGoal", () => {
     vi.useRealTimers();
   });
 
-  it("LLM 성공 → auto-search-llm, gemini-2.5-flash 엔드포인트 사용", async () => {
+  it("LLM 성공 → auto-search-llm, gemini-3.5-flash-lite 엔드포인트 사용 (F-8)", async () => {
     const calls: string[] = [];
     const fetchMock: typeof fetch = async (input) => {
       calls.push(String(input));
@@ -98,7 +101,7 @@ describe("normalizeGoal", () => {
     const result = await normalizeGoal("react tutorial 어떻게 찾지?", settingsWithKey(), fetchMock);
     expect(result).toEqual({ text: "리액트 튜토리얼", source: "auto-search-llm" });
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toContain("models/gemini-2.5-flash:generateContent");
+    expect(calls[0]).toContain(`models/${GEMINI_MODEL}:generateContent`);
     expect(calls[0]).toContain("key=test-key");
   });
 
@@ -167,5 +170,76 @@ describe("normalizeGoal", () => {
     };
     const result = await normalizeGoal("   ", settingsWithKey(), fetchMock);
     expect(result).toEqual({ text: "", source: "auto-search-raw" });
+  });
+});
+
+describe("pingGemini (F-8 — 연결 테스트 사유 구분)", () => {
+  it("성공 시 ok=true + 사용 모델명이 메시지에 표기된다", async () => {
+    const fetchMock: typeof fetch = async () =>
+      ({ ok: true, json: async () => geminiJson("연결 테스트 응답") }) as unknown as Response;
+    const result = await pingGemini("test-key", fetchMock);
+    expect(result.ok).toBe(true);
+    expect(result.model).toBe("gemini-3.5-flash-lite");
+    expect(result.message).toContain("gemini-3.5-flash-lite");
+  });
+
+  it("HTTP 404 → 사유 model — 키가 아닌 모델 문제로 안내한다", async () => {
+    const fetchMock: typeof fetch = async () =>
+      ({ ok: false, status: 404 }) as unknown as Response;
+    const result = await pingGemini("test-key", fetchMock);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("model");
+    expect(result.message).toContain("모델");
+    expect(result.message).not.toContain("키를 다시 확인");
+  });
+
+  it("HTTP 400/403 → 사유 key — 키 형식 안내", async () => {
+    const bad400: typeof fetch = async () => ({ ok: false, status: 400 }) as unknown as Response;
+    const bad403: typeof fetch = async () => ({ ok: false, status: 403 }) as unknown as Response;
+    expect((await pingGemini("bad", bad400)).reason).toBe("key");
+    expect((await pingGemini("bad", bad400)).message).toContain("키");
+    expect((await pingGemini("bad", bad403)).reason).toBe("key");
+  });
+
+  it("네트워크 예외 → 사유 network", async () => {
+    const fetchMock: typeof fetch = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+    const result = await pingGemini("test-key", fetchMock);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("network");
+    expect(result.message).toContain("네트워크");
+  });
+
+  it("200이지만 응답 해석 실패 → 사유 response", async () => {
+    const fetchMock: typeof fetch = async () =>
+      ({ ok: true, json: async () => ({}) }) as unknown as Response;
+    const result = await pingGemini("test-key", fetchMock);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("response");
+  });
+});
+
+describe("normalizeGoal — GeminiHttpError 폴백 (F-8 회귀)", () => {
+  it("HTTP 404여도 조용히 원문 폴백으로 동작한다(기능 정지 없음)", async () => {
+    const fetchMock: typeof fetch = async () => {
+      throw new GeminiHttpError(404);
+    };
+    const result = await normalizeGoal("리액트 튜토리얼", settingsWithKey(), fetchMock);
+    expect(result).toEqual({ text: "리액트 튜토리얼", source: "auto-search-raw" });
+  });
+});
+
+describe("requestGemini 요청 본문 (F-8 실측 회귀)", () => {
+  it("gemini-3.5-flash-lite에서 400을 유발하는 thinkingConfig를 보내지 않는다", async () => {
+    const bodies: string[] = [];
+    const fetchMock: typeof fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(String(init?.body ?? ""));
+      return { ok: true, json: async () => geminiJson("정제된 목적") } as unknown as Response;
+    };
+    await normalizeGoal("리액트 튜토리얼", settingsWithKey(), fetchMock);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).not.toContain("thinkingConfig");
+    expect(bodies[0]).toContain("maxOutputTokens");
   });
 });

@@ -1,0 +1,131 @@
+/**
+ * RealDataSource 단위 테스트 (node 환경 — chrome·window 스텁 사용).
+ * F-3: background state-changed 브로드캐스트가 최상위 snapshot.pausedUntil을
+ * 함께 갱신해 selectPaused(팝업·위젯 일시정지 표시)가 즉시 반영되는지 검증한다.
+ * F-8: testGeminiKey가 pingGemini의 사유 구분 메시지를 그대로 노출하는지 검증한다.
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createRealDataSource } from "./realDataSource";
+import { DEFAULT_SETTINGS, STORAGE_KEYS } from "../core/types";
+import type { RuntimeState } from "../core/types";
+
+const idleState = (pausedUntil = 0): RuntimeState => ({
+  phase: "idle",
+  goal: null,
+  sessionId: null,
+  stats: { watchMs: 0, onGoalMs: 0, driftCount: 0, returnedCount: 0 },
+  lastBand: null,
+  pausedUntil,
+});
+
+/** window 의존(setTimeout/clearTimeout)과 chrome API를 스텁한다 */
+function stubEnv(localData: Record<string, unknown> = {}) {
+  vi.stubGlobal("window", { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout });
+  const portMessageListeners: Array<(msg: unknown) => void> = [];
+  const port = {
+    onMessage: { addListener: (cb: (msg: unknown) => void) => portMessageListeners.push(cb) },
+    postMessage: vi.fn(),
+    onDisconnect: { addListener: vi.fn() },
+  };
+  const storageData = new Map<string, unknown>(Object.entries(localData));
+  const chromeStub = {
+    runtime: {
+      connect: vi.fn(() => port),
+      sendMessage: vi.fn((_msg: unknown, cb?: (r: unknown) => void) => cb?.(null)),
+    },
+    storage: {
+      local: {
+        get: vi.fn(async (keys: string | string[]) => {
+          const wanted = typeof keys === "string" ? [keys] : keys;
+          const out: Record<string, unknown> = {};
+          for (const key of wanted) {
+            if (storageData.has(key)) out[key] = storageData.get(key);
+          }
+          return out;
+        }),
+        set: vi.fn(async (items: Record<string, unknown>) => {
+          for (const [key, value] of Object.entries(items)) storageData.set(key, value);
+        }),
+        remove: vi.fn(async (keys: string | string[]) => {
+          const wanted = typeof keys === "string" ? [keys] : keys;
+          for (const key of wanted) storageData.delete(key);
+        }),
+      },
+      onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+    },
+  };
+  vi.stubGlobal("chrome", chromeStub);
+  return {
+    pushPortMessage: (msg: unknown) => portMessageListeners.forEach((l) => l(msg)),
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("RealDataSource — state-changed pausedUntil 커밋 (F-3)", () => {
+  it("background state-changed가 snapshot.pausedUntil을 함께 갱신해 일시정지가 즉시 보인다", async () => {
+    const env = stubEnv({ [STORAGE_KEYS.settings]: DEFAULT_SETTINGS });
+    const ds = createRealDataSource();
+    await vi.waitFor(() => {
+      expect(ds.getSnapshot().settings).toEqual(DEFAULT_SETTINGS); // initialLoad 완료
+    });
+    expect(ds.getSnapshot().pausedUntil).toBe(0); // 초기엔 일시정지 아님
+
+    // 팝업 [10분 일시정지] → background pauseUntil() → state-changed 브로드캐스트
+    const pausedUntil = Date.now() + 10 * 60 * 1000;
+    env.pushPortMessage({ type: "state-changed", state: idleState(pausedUntil) });
+    expect(ds.getSnapshot().pausedUntil).toBe(pausedUntil); // 최상위 필드 즉시 갱신 (F-3)
+    expect(ds.getSnapshot().state.pausedUntil).toBe(pausedUntil);
+
+    // [재개] → pausedUntil 0 브로드캐스트도 동일하게 반영
+    env.pushPortMessage({ type: "state-changed", state: idleState(0) });
+    expect(ds.getSnapshot().pausedUntil).toBe(0);
+  });
+
+  it("state.pausedUntil이 스냅샷과 같으면 pausedUntil은 재커밋하지 않는다", async () => {
+    const env = stubEnv({ [STORAGE_KEYS.settings]: DEFAULT_SETTINGS });
+    const ds = createRealDataSource();
+    await vi.waitFor(() => {
+      expect(ds.getSnapshot().settings).toEqual(DEFAULT_SETTINGS);
+    });
+    env.pushPortMessage({ type: "state-changed", state: idleState(0) });
+    expect(ds.getSnapshot().pausedUntil).toBe(0);
+  });
+});
+
+describe("RealDataSource — testGeminiKey 사유 구분 전달 (F-8)", () => {
+  it("빈 키 → 발급 안내 문구 유지", async () => {
+    stubEnv();
+    const ds = createRealDataSource();
+    const result = await ds.testGeminiKey("   ");
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("비어 있어요");
+  });
+
+  it("모델 404 → 키가 아닌 모델 문제 안내가 그대로 노출된다", async () => {
+    stubEnv();
+    vi.stubGlobal("fetch", (async () => ({ ok: false, status: 404 })) as unknown as typeof fetch);
+    const ds = createRealDataSource();
+    const result = await ds.testGeminiKey("test-key");
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("모델");
+    expect(result.message).toContain("404");
+  });
+
+  it("연결 성공 → 사용 모델명이 메시지에 표기된다", async () => {
+    stubEnv();
+    vi.stubGlobal(
+      "fetch",
+      (async () => ({
+        ok: true,
+        json: async () => ({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }),
+      })) as unknown as typeof fetch,
+    );
+    const ds = createRealDataSource();
+    const result = await ds.testGeminiKey("test-key");
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("gemini-3.5-flash-lite");
+  });
+});

@@ -57,6 +57,19 @@ function startOfDay(ms: number): number {
   return d.getTime();
 }
 
+/** 탭 제목 폴백으로만 남은 제목 — 유튜브 SPA 전환 직후 문서 제목("(616) YouTube") 형태 (F-5) */
+const TAB_TITLE_FALLBACK = /^\(\d+\) YouTube$/;
+
+/**
+ * 영상 신호가 로그 기록에 충분한지 판정 (F-5).
+ * 제목·채널 수집이 실패한 세션(폴백 제목·빈 채널)은 이탈로 확정하지 않고 판정 보류(fail-open)한다.
+ */
+export function isSignalReliable(signal: VideoSignal | null): signal is VideoSignal {
+  if (signal === null) return false;
+  if (signal.title === "" || signal.channel === "") return false;
+  return !TAB_TITLE_FALLBACK.test(signal.title);
+}
+
 const WARNING_OUTCOMES: Record<WarningResponse, DriftEvent["outcome"]> = {
   "return-to-goal": "returned",
   "keep-watching": "kept-watching",
@@ -145,6 +158,8 @@ export class SessionManager {
   /** 세션 로그 진행 저장 시각 (SESSION_LOG_PERSIST_MS 스로틀) */
   private lastSessionLogPersistAt = 0;
   private readonly channelExemptUntil = new Map<string, number>();
+  /** init() 1회 보장 — 초기 메시지가 기본 설정으로 판정되는 것을 막는다 (F-4) */
+  private initPromise: Promise<void> | null = null;
   private readonly now: () => number;
   private readonly normalizeQuery: (
     query: string,
@@ -162,8 +177,14 @@ export class SessionManager {
     this.newId = deps.newId ?? ((): string => crypto.randomUUID());
   }
 
-  /** 서비스 워커 기동 시 1회 — 설정/목적/일시정지/일간 집계 로드 + 미종료 세션 복구 */
+  /** 서비스 워커 기동 시 1회 — 설정/목적/일시정지/일간 집계 로드 + 미종료 세션 복구.
+   *  handleMessage는 init 완료를 기다렸다 처리한다(F-4 — 저장된 최신 settings로 첫 판정). */
   async init(): Promise<void> {
+    if (this.initPromise === null) this.initPromise = this.doInit();
+    await this.initPromise;
+  }
+
+  private async doInit(): Promise<void> {
     this.settings = await this.store.loadSettings();
     this.goal = await this.store.getGoal();
     this.pausedUntil = await this.store.getPausedUntil();
@@ -196,6 +217,8 @@ export class SessionManager {
 
   /** ContentMessage 라우팅. reply는 요청 포트로의 응답(drift-assessment-result 등). */
   async handleMessage(msg: ContentMessage, reply: (msg: BackgroundMessage) => void): Promise<void> {
+    // F-4 — SW 기동 직후 초기 메시지가 기본 설정(basic)으로 판정되는 경주를 막는다
+    if (this.initPromise !== null) await this.initPromise;
     switch (msg.type) {
       case "search-detected":
         return this.onSearchDetected(msg);
@@ -460,6 +483,13 @@ export class SessionManager {
     if (await this.isPaused()) return;
 
     const t = this.now();
+    // F-5 — 신호 수집 실패(폴백 제목·빈 채널) 세션은 이탈 확정하지 않는다.
+    // driftCount·로그·경고 모두 생략(fail-open) — 리포트 오염을 막는다.
+    const signal = this.lastSignal;
+    if (!isSignalReliable(signal)) {
+      this.broadcast({ type: "state-changed", state: this.buildState() });
+      return;
+    }
     this.session.driftCount += 1;
     const repeat = this.nonGoalStreak >= 2;
     let level: WarningLevel | null = decideWarningLevel(this.settings.strictness, repeat);
@@ -469,13 +499,12 @@ export class SessionManager {
       if (this.session.driftCount !== 1 && !cooledDown) level = null;
     }
 
-    const signal = this.lastSignal;
     const event: DriftEvent = {
       sessionId: this.session.sessionId,
       at: t,
       videoId: msg.assessment.videoId,
-      videoTitle: signal?.title ?? "",
-      channel: signal?.channel ?? "",
+      videoTitle: signal.title,
+      channel: signal.channel,
       score: msg.assessment.score,
       warningLevel: level,
       outcome: "open",

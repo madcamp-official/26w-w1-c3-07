@@ -42,6 +42,9 @@ function pickCorner(x: number, y: number): WidgetCorner {
   return bottom ? (right ? "bottom-right" : "bottom-left") : right ? "top-right" : "top-left";
 }
 
+/** 포인터가 이 이상 움직여야 드래그로 확정한다 (U-6 클릭 보호) */
+const DRAG_THRESHOLD_PX = 4;
+
 /** 포인터 드래그 → 가장 가까운 코너 스냅. 이동이 있었으면 클릭을 무시한다. */
 function useCornerDrag(initial: WidgetCorner, commit: (c: WidgetCorner) => void) {
   const [corner, setCorner] = useState<WidgetCorner>(initial);
@@ -58,8 +61,15 @@ function useCornerDrag(initial: WidgetCorner, commit: (c: WidgetCorner) => void)
     el.setPointerCapture(e.pointerId);
     draggedRef.current = false;
     setDragging(true);
+    const startX = e.clientX;
+    const startY = e.clientY;
     const move = (ev: PointerEvent) => {
-      draggedRef.current = true;
+      // U-6 — 클릭 판정을 위한 이동 임계값: 미세한 손떨림으로 드래그가 확정되어
+      // x 버튼·클릭이 무시되는 실패를 막는다
+      if (!draggedRef.current) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD_PX) return;
+        draggedRef.current = true;
+      }
       setCorner(pickCorner(ev.clientX, ev.clientY));
     };
     const up = (ev: PointerEvent) => {
@@ -108,6 +118,8 @@ export function GoalWidgetView(props: GoalWidgetViewProps) {
   const { corner, dragging, startDrag, wasDragged } = useCornerDrag(props.corner, props.onCornerCommit);
   const boxRef = useRef<HTMLDivElement | null>(null);
   const collapsedByPlayer = useRef(false);
+  /** 축소를 유발했던 playerRect — 같은 rect에서의 재판정 루프(card↕pill 플립플롭)를 막는다 (F-2) */
+  const collapsedAtRect = useRef<PlayerRect | null>(null);
 
   // 플레이어 겹침 → pill 자동 축소, 벗어나면 복원 (설정 on일 때만)
   useEffect(() => {
@@ -120,8 +132,17 @@ export function GoalWidgetView(props: GoalWidgetViewProps) {
       !(r.right < p.left || r.left > p.right || r.bottom < p.top || r.top > p.bottom);
     if (overlaps && props.mode === "card") {
       collapsedByPlayer.current = true;
+      collapsedAtRect.current = props.playerRect;
       props.onCollapse();
-    } else if (!overlaps && collapsedByPlayer.current && props.mode === "pill") {
+    } else if (
+      !overlaps &&
+      collapsedByPlayer.current &&
+      props.mode === "pill" &&
+      // F-2(React #185) — pill로 줄어든 뒤 같은 playerRect에서 겹침 판정이 뒤집혀
+      // expand→collapse 동기 루프가 돌아 오버레이 전체가 언마운트된 바 있다.
+      // 축소 시점과 같은 rect에서는 복원을 재시도하지 않는다.
+      props.playerRect !== collapsedAtRect.current
+    ) {
       collapsedByPlayer.current = false;
       props.onExpand();
     }
@@ -175,10 +196,13 @@ export function GoalWidgetView(props: GoalWidgetViewProps) {
             <button
               type="button"
               onClick={props.onHide}
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
               aria-label="위젯 10분간 숨기기"
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-soft hover:bg-black/10"
+              title="10분간 숨기기"
+              className="-mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-soft hover:bg-black/10"
             >
-              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
+              <svg width="11" height="11" viewBox="0 0 10 10" aria-hidden>
                 <path d="M1.5 1.5 L8.5 8.5 M8.5 1.5 L1.5 8.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
               </svg>
             </button>
@@ -345,14 +369,14 @@ export function GoalWidget({ store }: { store: TtokbaroStore }) {
   }, [hiddenUntil, showWidget]);
 
   const goalCreatedAt = useStore(store, (s) => s.snapshot.state.goal?.createdAt ?? 0);
-  // 목적 갱신 감지 → 하이라이트 (자동 설정 포함)
+  // 목적 설정·갱신 감지 → 하이라이트 (U-2 — 첫 설정(0 → t)도 하이라이트 대상)
   const prevCreatedAt = useRef(0);
   useEffect(() => {
     if (goalCreatedAt === 0) {
       prevCreatedAt.current = 0;
       return;
     }
-    if (prevCreatedAt.current !== 0 && goalCreatedAt !== prevCreatedAt.current) {
+    if (goalCreatedAt !== prevCreatedAt.current) {
       store.getState().markGoalHighlight();
     }
     prevCreatedAt.current = goalCreatedAt;

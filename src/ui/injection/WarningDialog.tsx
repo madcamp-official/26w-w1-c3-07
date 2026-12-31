@@ -22,12 +22,11 @@ export function WarningDialogView({ goal, score, videoTitle, onRespond }: Warnin
   return (
     <div
       role="dialog"
-      aria-modal="true"
       aria-label="딴길 감지 확인창"
-      className="anim-fade-in pointer-events-auto absolute inset-0 flex items-center justify-center bg-black/45 p-6"
-      style={{ zIndex: OVERLAY_Z.dialog }}
+      className="anim-fade-in absolute inset-0 flex items-center justify-center bg-black/45 p-6"
+      style={{ zIndex: OVERLAY_Z.dialog, pointerEvents: "none" }}
     >
-      <div className="anim-pop-in w-[340px] rounded-[14px] bg-white p-5 shadow-float">
+      <div className="anim-pop-in pointer-events-auto w-[340px] rounded-[14px] bg-white p-5 shadow-float">
         <div className="flex items-center gap-2">
           <span className="rounded-full bg-drift/10 px-2 py-0.5 text-[11px] font-bold text-drift-deep">딴길 감지</span>
           <span className="text-[11px] font-semibold text-ink-soft">관련도 {score}%</span>
@@ -51,7 +50,7 @@ export function WarningDialogView({ goal, score, videoTitle, onRespond }: Warnin
           </button>
         </div>
         <p className="mt-2.5 text-center text-[11px] text-ink-soft">
-          계속 보면 이 영상·채널은 30분간 조용히 해드려요
+          계속 보면 이 영상·채널은 30분간 조용히 해드려요 · 뒤의 유튜브 화면은 그대로 누를 수 있어요
         </p>
       </div>
     </div>

@@ -85,6 +85,9 @@ declare global {
   }
 }
 
+/** 편집 카드의 최근 목적 추천 칩 — DEV 데모 전용 샘플 (V-3, 프로덕션은 빈 배열) */
+export const MOCK_RECENT_GOALS = ["리액트 hooks 정리", "타입스크립트 제네릭"];
+
 function bandForTick(tick: number): "on-goal" | "borderline" | "drift" {
   const t = tick % BAND_CYCLE_SEC;
   if (t < BAND_SPLIT.onGoal) return "on-goal";

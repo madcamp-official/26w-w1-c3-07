@@ -16,6 +16,7 @@ import type { StoreApi, UseBoundStore } from "zustand";
 import {
   DEFAULT_SETTINGS,
   GOAL_MAX_LEN,
+  STORAGE_KEYS,
   type DailyBands,
   type DriftEvent,
   type GoalSource,
@@ -166,9 +167,6 @@ export const WIDGET_HIDE_MS = 10 * 60 * 1000;
 /** 하이라이트 지속 (검색어에서 갱신됨 연출) */
 export const GOAL_HIGHLIGHT_MS = 2600;
 
-/** 최근 목적 추천 칩 초기값 (UI 데모용) */
-export const DEFAULT_RECENT_GOALS = ["리액트 hooks 정리", "타입스크립트 제네릭"];
-
 /** 엄격도 프리셋 → 경고 단계 조합 (FR-004/FR-006 표) */
 export function strictnessToLevels(strictness: Strictness): Pick<
   Settings,
@@ -197,9 +195,14 @@ export const selectOnGoalRatio = (s: TtokbaroStoreState): number => {
 /**
  * 스토어 팩토리 — DataSource를 구독해 snapshot을 store에 반영하고,
  * UiEvent(show-warning / session-ended / request-onboarding)를 표시 상태로 승격한다.
+ * options.recentGoals: 편집 카드의 최근 목적 추천 칩 초기값 (V-3 — 프로덕션은 빈 배열로 시작,
+ * DEV 데모만 mockDataSource의 샘플을 넘긴다).
  */
-export function createTtokbaroStore(dataSource: TtokbaroDataSource): TtokbaroStore {
-  return create<TtokbaroStoreData>()((set, get) => {
+export function createTtokbaroStore(
+  dataSource: TtokbaroDataSource,
+  options: { recentGoals?: string[] } = {},
+): TtokbaroStore {
+  const store = create<TtokbaroStoreData>()((set, get) => {
     dataSource.subscribe((snapshot) => set({ snapshot }));
 
     dataSource.onUiEvent((event) => {
@@ -232,14 +235,22 @@ export function createTtokbaroStore(dataSource: TtokbaroDataSource): TtokbaroSto
       endBanner: null,
       onboardingStep: 0,
       onboardingStrictness: DEFAULT_SETTINGS.strictness,
-      recentGoals: DEFAULT_RECENT_GOALS,
+      recentGoals: options.recentGoals ?? [],
       goalHighlightUntil: 0,
       playerRect: null,
 
       setWidgetMode: (mode) => set({ widgetMode: mode }),
-      hideWidget10min: () =>
-        set({ widgetHiddenUntil: Date.now() + WIDGET_HIDE_MS, widgetMode: "pill" }),
-      showWidget: () => set({ widgetHiddenUntil: 0 }),
+      // F-6 — 10분 숨김을 storage에 기록해 새로고침 후에도 유지한다.
+      // chrome API 부재(단독 UI 개발·테스트) 환경에서는 메모리 상태만 바꾼다.
+      hideWidget10min: () => {
+        const until = Date.now() + WIDGET_HIDE_MS;
+        persistWidgetHiddenUntil(until);
+        set({ widgetHiddenUntil: until, widgetMode: "pill" });
+      },
+      showWidget: () => {
+        persistWidgetHiddenUntil(0);
+        set({ widgetHiddenUntil: 0 });
+      },
       dismissWarning: () => set({ warning: null }),
       dismissEndBanner: () => set({ endBanner: null }),
       respondWarning: (level, response) => {
@@ -285,4 +296,43 @@ export function createTtokbaroStore(dataSource: TtokbaroDataSource): TtokbaroSto
       setPlayerRect: (rect) => set({ playerRect: rect }),
     };
   });
+
+  // F-6 — 저장된 위젯 숨김 해제 시각 복원 (새로고침·브라우저 재시작 후에도 10분 유지)
+  hydrateWidgetHiddenUntil(store);
+  return store;
+}
+
+/**
+ * 위젯 숨김 해제 시각을 chrome.storage.local에 기록/해제한다 (F-6).
+ * chrome API가 없는 환경(단독 UI 개발·테스트)에서는 조용히 건너뛴다.
+ */
+function persistWidgetHiddenUntil(until: number): void {
+  try {
+    if (until > 0) {
+      void chrome.storage.local.set({ [STORAGE_KEYS.widgetHiddenUntil]: until }).catch(() => {});
+    } else {
+      void chrome.storage.local.remove(STORAGE_KEYS.widgetHiddenUntil).catch(() => {});
+    }
+  } catch {
+    // chrome API 부재 — 메모리 상태만 유지
+  }
+}
+
+/** 저장된 위젯 숨김 해제 시각을 스토어에 복원한다 (F-6) */
+function hydrateWidgetHiddenUntil(store: TtokbaroStore): void {
+  try {
+    void chrome.storage.local
+      .get(STORAGE_KEYS.widgetHiddenUntil)
+      .then((raw) => {
+        const until = raw?.[STORAGE_KEYS.widgetHiddenUntil];
+        if (typeof until === "number" && until > Date.now()) {
+          store.setState({ widgetHiddenUntil: until });
+        } else if (typeof until === "number") {
+          chrome.storage.local.remove(STORAGE_KEYS.widgetHiddenUntil).catch(() => {}); // 만료분 청소
+        }
+      })
+      .catch(() => {});
+  } catch {
+    // chrome API 부재 — 복원할 것 없음
+  }
 }
