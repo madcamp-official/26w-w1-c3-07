@@ -1,0 +1,14 @@
+@import "tailwindcss";
+
+/*
+ * 똑바로 디자인 토큰 — docs/design.md와 동기화.
+ * UI 빌더는 이 토큰을 Tailwind 임의 값/유틸로 사용한다.
+ */
+@theme {
+  --color-goal: #ffc107; /* 목적/앰버 — 마스코트 */
+  --color-ongoal: #34a853; /* 부합 = 녹 */
+  --color-borderline: #fbbc04; /* 경계 = 노랑 */
+  --color-drift: #ea4335; /* 이탈 = 적 */
+  --color-action: #4285f4; /* 액션 = 구글블루 */
+  --color-ink: #111318; /* 라이트 페이지 본문 */
+}

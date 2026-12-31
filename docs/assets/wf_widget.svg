@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" font-family="Apple SD Gothic Neo, NanumGothic, sans-serif">
+  <rect x="0" y="0" width="960" height="420" fill="#fafafa"/>
+
+  <!-- ===== A: 축소(pill) 상태 — 유튜브 화면 우하단 ===== -->
+  <rect x="20" y="20" width="290" height="380" fill="#ffffff" stroke="#d0d0d0" rx="10"/>
+  <text x="165" y="45" font-size="13" fill="#999" text-anchor="middle">A. 축소 상태 (기본, 우하단 pill)</text>
+  <!-- 유튜브 목업 -->
+  <rect x="35" y="58" width="260" height="24" fill="#f1f1f1" stroke="#ddd" rx="4"/>
+  <rect x="42" y="63" width="14" height="14" fill="#f00" rx="3"/>
+  <text x="62" y="75" font-size="10" fill="#333">YouTube</text>
+  <rect x="180" y="62" width="70" height="15" fill="#fff" stroke="#ccc" rx="8"/>
+  <text x="188" y="74" font-size="8" fill="#999">검색</text>
+  <rect x="35" y="90" width="260" height="120" fill="#0f0f0f" rx="4"/>
+  <text x="165" y="155" font-size="10" fill="#666" text-anchor="middle">[ 현재 재생 중인 영상 ]</text>
+  <rect x="35" y="218" width="260" height="60" fill="#fafafa" stroke="#e5e5e5" rx="4"/>
+  <text x="45" y="238" font-size="9" fill="#333">추천 영상 1  ·  12:34</text>
+  <text x="45" y="254" font-size="9" fill="#333">추천 영상 2  ·  8:21</text>
+  <text x="45" y="270" font-size="9" fill="#333">추천 영상 3  ·  15:02</text>
+  <!-- 목적 pill -->
+  <rect x="120" y="340" width="160" height="34" fill="#FFC107" rx="17"/>
+  <circle cx="138" cy="357" r="7" fill="#fff8e1"/>
+  <text x="150" y="361" font-size="10" fill="#4a3200">리액트 강의 찾기</text>
+  <text x="262" y="361" font-size="10" fill="#4a3200">▾</text>
+  <line x1="200" y1="374" x2="200" y2="390" stroke="#bbb" stroke-dasharray="3,3"/>
+  <text x="165" y="400" font-size="10" fill="#888" text-anchor="middle">클릭하면 확장됨 · 항상 위에 떠 있음</text>
+
+  <!-- ===== B: 확장 상태 ===== -->
+  <rect x="335" y="20" width="290" height="380" fill="#ffffff" stroke="#d0d0d0" rx="10"/>
+  <text x="480" y="45" font-size="13" fill="#999" text-anchor="middle">B. 확장 상태 (카드)</text>
+  <rect x="365" y="120" width="230" height="200" fill="#fffdf5" stroke="#e0c000" rx="10" stroke-width="1.5"/>
+  <circle cx="385" cy="145" r="12" fill="#FFC107"/>
+  <text x="385" y="150" font-size="11" fill="#5d4010" text-anchor="middle">똑</text>
+  <text x="403" y="143" font-size="10" fill="#7a6000">지금의 목적</text>
+  <text x="403" y="158" font-size="9" fill="#a08000">검색어에서 자동 설정됨</text>
+  <text x="380" y="190" font-size="14" fill="#111" font-weight="bold">리액트 강의 찾기</text>
+  <line x1="380" y1="205" x2="580" y2="205" stroke="#e0c000" stroke-dasharray="2,3"/>
+  <text x="380" y="228" font-size="10" fill="#666">세션 경과 ···· 23분</text>
+  <text x="380" y="246" font-size="10" fill="#137333">목적 부합 시청 ···· 19분 (83%)</text>
+  <rect x="380" y="258" width="200" height="8" fill="#eee" rx="4"/>
+  <rect x="380" y="258" width="166" height="8" fill="#34a853" rx="4"/>
+  <rect x="380" y="282" width="95" height="26" fill="#fff" stroke="#bbb" rx="6"/>
+  <text x="427" y="299" font-size="10" fill="#333" text-anchor="middle">목적 변경</text>
+  <rect x="480" y="282" width="95" height="26" fill="#4285f4" rx="6"/>
+  <text x="527" y="299" font-size="10" fill="#fff" text-anchor="middle">세션 종료</text>
+  <text x="480" y="350" font-size="10" fill="#888" text-anchor="middle">드래그로 위치 이동 · 경계에서 자동 축소</text>
+  <text x="480" y="366" font-size="10" fill="#888" text-anchor="middle">x 표시로 10분간 숨김 (일시정지 아님)</text>
+
+  <!-- ===== C: 편집 상태 ===== -->
+  <rect x="650" y="20" width="290" height="380" fill="#ffffff" stroke="#d0d0d0" rx="10"/>
+  <text x="795" y="45" font-size="13" fill="#999" text-anchor="middle">C. 편집 상태 (직접 입력)</text>
+  <rect x="680" y="120" width="230" height="170" fill="#fffdf5" stroke="#e0c000" rx="10" stroke-width="1.5"/>
+  <text x="695" y="148" font-size="11" fill="#7a6000">목적 수정</text>
+  <rect x="695" y="162" width="200" height="30" fill="#fff" stroke="#ccc" rx="6"/>
+  <rect x="700" y="170" width="2" height="14" fill="#4285f4"/>
+  <text x="706" y="182" font-size="11" fill="#333">Next.js 상태관리 강의 찾기</text>
+  <text x="695" y="215" font-size="9" fill="#999">입력하지 않고 검색해도 다음 검색어로 자동 설정됩니다</text>
+  <rect x="695" y="232" width="70" height="26" fill="#4285f4" rx="6"/>
+  <text x="730" y="249" font-size="10" fill="#fff" text-anchor="middle">저장</text>
+  <rect x="770" y="232" width="60" height="26" fill="#fff" stroke="#bbb" rx="6"/>
+  <text x="800" y="249" font-size="10" fill="#333" text-anchor="middle">취소</text>
+  <rect x="680" y="310" width="230" height="70" fill="#f5f5f5" stroke="#ddd" rx="6"/>
+  <text x="695" y="333" font-size="10" fill="#555">추천 목적 (최근 검색 기록)</text>
+  <rect x="695" y="343" width="90" height="20" fill="#fff" stroke="#ccc" rx="10"/>
+  <text x="740" y="357" font-size="9" fill="#555" text-anchor="middle">리액트 hooks</text>
+  <rect x="790" y="343" width="100" height="20" fill="#fff" stroke="#ccc" rx="10"/>
+  <text x="840" y="357" font-size="9" fill="#555" text-anchor="middle">타입스크립트</text>
+</svg>

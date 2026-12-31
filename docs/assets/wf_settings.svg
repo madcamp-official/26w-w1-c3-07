@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" font-family="Apple SD Gothic Neo, NanumGothic, sans-serif">
+  <rect x="0" y="0" width="960" height="430" fill="#fafafa"/>
+
+  <!-- ===== A: 설정 - 기본 ===== -->
+  <rect x="20" y="20" width="300" height="390" fill="#ffffff" stroke="#d0d0d0" rx="10"/>
+  <text x="170" y="45" font-size="13" fill="#999" text-anchor="middle">A. 설정 — 일반</text>
+  <rect x="40" y="55" width="260" height="30" fill="#fff" stroke="#ddd" rx="4"/>
+  <text x="75" y="74" font-size="11" fill="#111" font-weight="bold">똑바로 · 설정</text>
+  <text x="50" y="110" font-size="10" fill="#555" font-weight="bold">엄격도</text>
+  <circle cx="58" cy="128" r="5" fill="#4285f4"/>
+  <circle cx="58" cy="150" r="5" fill="none" stroke="#999"/>
+  <circle cx="58" cy="172" r="5" fill="none" stroke="#999"/>
+  <text x="72" y="132" font-size="10" fill="#333">기본 — 토스트 알림만</text>
+  <text x="72" y="154" font-size="10" fill="#333">보통 — 2회 이탈 시 확인창</text>
+  <text x="72" y="176" font-size="10" fill="#333">엄격 — 이탈 시 전체 화면 게이트</text>
+  <text x="50" y="210" font-size="10" fill="#555" font-weight="bold">위젯</text>
+  <rect x="150" y="222" width="90" height="20" fill="#fff" stroke="#ccc" rx="4"/>
+  <text x="195" y="236" font-size="9" fill="#333" text-anchor="middle">우하단 ▾</text>
+  <text x="50" y="236" font-size="9" fill="#666">위치</text>
+  <rect x="150" y="248" width="90" height="20" fill="#fff" stroke="#ccc" rx="4"/>
+  <text x="195" y="262" font-size="9" fill="#333" text-anchor="middle">보통 ▾</text>
+  <text x="50" y="262" font-size="9" fill="#666">크기</text>
+  <rect x="40" y="278" width="14" height="14" fill="#4285f4" rx="3"/>
+  <text x="60" y="289" font-size="9" fill="#333">시청 화면 밖으로 나가면 자동 축소</text>
+  <text x="50" y="325" font-size="10" fill="#555" font-weight="bold">목적 자동 설정</text>
+  <rect x="40" y="335" width="14" height="14" fill="#4285f4" rx="3"/>
+  <text x="60" y="346" font-size="9" fill="#333">유튜브 검색어를 목적으로 자동 사용</text>
+  <rect x="40" y="357" width="14" height="14" fill="#4285f4" rx="3"/>
+  <text x="60" y="368" font-size="9" fill="#333">LLM 목적 정제 (기본 on · 끄면 원문 그대로)</text>
+
+  <!-- ===== B: 경고/화이트리스트 ===== -->
+  <rect x="345" y="20" width="300" height="390" fill="#ffffff" stroke="#d0d0d0" rx="10"/>
+  <text x="495" y="45" font-size="13" fill="#999" text-anchor="middle">B. 설정 — 경고 · 허용 목록</text>
+  <text x="365" y="110" font-size="10" fill="#555" font-weight="bold">경고 단계 사용</text>
+  <rect x="365" y="122" width="14" height="14" fill="#4285f4" rx="3"/>
+  <text x="385" y="133" font-size="9" fill="#333">L1 토스트 사용</text>
+  <rect x="365" y="144" width="14" height="14" fill="#4285f4" rx="3"/>
+  <text x="385" y="155" font-size="9" fill="#333">L2 확인창 사용 (보통/엄격 모드)</text>
+  <rect x="365" y="166" width="14" height="14" fill="#fff" stroke="#999" rx="3"/>
+  <text x="385" y="177" font-size="9" fill="#333">L3 게이트 사용 (엄격 모드)</text>
+  <text x="365" y="210" font-size="10" fill="#555" font-weight="bold">채널 허용 목록</text>
+  <rect x="365" y="222" width="230" height="22" fill="#fff" stroke="#ccc" rx="4"/>
+  <text x="373" y="237" font-size="9" fill="#999">채널명 또는 URL 입력 후 Enter</text>
+  <rect x="365" y="250" width="120" height="20" fill="#f1f3f4" rx="10"/>
+  <text x="425" y="264" font-size="8" fill="#333" text-anchor="middle">얄코코딩랩 ✕</text>
+  <rect x="490" y="250" width="105" height="20" fill="#f1f3f4" rx="10"/>
+  <text x="542" y="264" font-size="8" fill="#333" text-anchor="middle">드림코딩 ✕</text>
+  <text x="365" y="300" font-size="8" fill="#999">허용된 채널은 관련도와 무관하게 경고하지 않습니다</text>
+
+  <!-- ===== C: 데이터/LLM ===== -->
+  <rect x="670" y="20" width="270" height="390" fill="#ffffff" stroke="#d0d0d0" rx="10"/>
+  <text x="805" y="45" font-size="13" fill="#999" text-anchor="middle">C. 설정 — 데이터 · 고급</text>
+  <text x="690" y="110" font-size="10" fill="#555" font-weight="bold">데이터</text>
+  <text x="690" y="130" font-size="9" fill="#666">모든 기록은 이 브라우저에만 저장됩니다</text>
+  <text x="690" y="145" font-size="9" fill="#666">(서버 전송 없음 · 동기화 안 됨)</text>
+  <rect x="690" y="158" width="110" height="24" fill="#fff" stroke="#bbb" rx="6"/>
+  <text x="745" y="174" font-size="9" fill="#333" text-anchor="middle">CSV 내보내기</text>
+  <rect x="810" y="158" width="110" height="24" fill="#fce8e6" stroke="#f28b82" rx="6"/>
+  <text x="865" y="174" font-size="9" fill="#a44" text-anchor="middle">모두 초기화</text>
+  <text x="690" y="215" font-size="10" fill="#555" font-weight="bold">LLM 연동 (목적 정제 기본 · 의미 매칭 선택)</text>
+  <text x="690" y="235" font-size="9" fill="#666">키워드 비교를 넘어 의미 수준에서</text>
+  <text x="690" y="250" font-size="9" fill="#666">목적-영상 관련도를 판단합니다.</text>
+  <rect x="690" y="262" width="230" height="24" fill="#fff" stroke="#ccc" rx="4"/>
+  <text x="698" y="278" font-size="9" fill="#999">API 키 입력 (로컬에만 저장)</text>
+  <rect x="690" y="294" width="110" height="22" fill="#4285f4" rx="6"/>
+  <text x="745" y="309" font-size="9" fill="#fff" text-anchor="middle">연결 테스트</text>
+  <text x="690" y="345" font-size="8" fill="#999">요청은 내 Google/OpenAI 계정으로 직접 전송되며</text>
+  <text x="690" y="358" font-size="8" fill="#999">똑바로 서버를 거치지 않습니다. 미설정 시</text>
+  <text x="690" y="371" font-size="8" fill="#999">키워드 엔진만 사용됩니다.</text>
+</svg>

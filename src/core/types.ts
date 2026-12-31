@@ -1,0 +1,236 @@
+/**
+ * 똑바로 (Ttokbaro) — 공유 타입 계약 (Single Source of Truth)
+ *
+ * 이 파일은 content script ↔ background ↔ popup/options 간의
+ * 데이터 구조와 메시지 프로토콜을 정의한다. 기능 명세서(docs/02_기능명세서.md)의
+ * FR-001~007과 storage 스키마를 따른다.
+ * 수정이 필요하면 통합 담당자와 상의 후 이 파일 한 곳에서만 변경한다.
+ */
+
+// ---------- 목적 (FR-001, FR-002) ----------
+
+/** 목적 출처 */
+export type GoalSource = "auto-search-llm" | "auto-search-raw" | "manual";
+
+/** 현재 세션의 목적 */
+export interface Goal {
+  /** 목적 문구 (최대 50자) */
+  text: string;
+  source: GoalSource;
+  /** 설정 시각 (epoch ms) */
+  createdAt: number;
+}
+
+// ---------- 세션 (FR-005) ----------
+
+/** 세션 로그 1건 — 옵션 페이지 리포트의 최소 집계 단위 */
+export interface SessionLog {
+  sessionId: string;
+  goal: string;
+  goalSource: GoalSource | "none";
+  startedAt: number;
+  /** null = 아직 진행 중 */
+  endedAt: number | null;
+  /** 총 시청 시간 (ms) */
+  watchMs: number;
+  /** 목적 부합 시청 시간 (ms) */
+  onGoalMs: number;
+  driftCount: number;
+  /** 경고 후 목적으로 복귀한 횟수 */
+  returnedCount: number;
+  /** 최장 연속 이탈 지속 (ms) */
+  maxDriftMs: number;
+}
+
+/** 이탈 이벤트 상세 로그 */
+export interface DriftEvent {
+  sessionId: string;
+  /** epoch ms */
+  at: number;
+  videoId: string;
+  videoTitle: string;
+  channel: string;
+  /** 관련도 0~100 */
+  score: number;
+  /** 표시된 경고 단계 */
+  warningLevel: WarningLevel | null;
+  /** 복귀 / 계속 시청 / 목적 변경 */
+  outcome: "returned" | "kept-watching" | "goal-changed" | "open";
+}
+
+// ---------- 관련도 판정 (FR-003) ----------
+
+/** content script가 수집한 현재 영상 신호 */
+export interface VideoSignal {
+  videoId: string;
+  title: string;
+  channel: string;
+  /** 해시태그/태그 토큰 (# 제거) */
+  tags: string[];
+}
+
+/** 관련도 판정 결과 */
+export interface DriftAssessment {
+  /** 0~100 */
+  score: number;
+  band: "on-goal" | "borderline" | "drift";
+  /** 판정 근거 (디버그/리포트용) */
+  reasons: string[];
+  videoId: string;
+}
+
+// ---------- 경고 (FR-004) ----------
+
+export type WarningLevel = 1 | 2 | 3;
+
+/** L1/L2/L3 표시 직전 배경 상태를 위한 컨텍스트 */
+export interface WarningPayload {
+  level: WarningLevel;
+  assessment: DriftAssessment;
+  goal: string;
+  /** L3의 [그래도 볼래요] 카운트다운(초) */
+  overrideDelaySec: number;
+}
+
+/** 사용자가 경고에 응한 방식 */
+export type WarningResponse = "return-to-goal" | "keep-watching" | "change-goal";
+
+// ---------- 설정 (FR-006) ----------
+
+export type Strictness = "basic" | "normal" | "strict";
+export type WidgetCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
+
+export interface Settings {
+  strictness: Strictness;
+  /** 경고 단계별 on/off (기본: L1만) */
+  l1Enabled: boolean;
+  l2Enabled: boolean;
+  l3Enabled: boolean;
+  widget: {
+    corner: WidgetCorner;
+    size: "normal" | "small";
+    /** 플레이어 겹침 시 자동 축소 */
+    autoCollapse: boolean;
+  };
+  /** 검색어 → 목적 자동 설정 (FR-002 마스터 스위치) */
+  autoGoalFromSearch: boolean;
+  /** 검색어 LLM 정제 사용 (false면 원문 그대로) */
+  llmNormalize: boolean;
+  /** 경고 면제 채널 */
+  allowedChannels: string[];
+  /** Gemini API 키 (로컬 저장, 마스킹 표시) */
+  geminiApiKey: string;
+  /** L1 재표시 냉각 (ms, 기본 10분) */
+  warningCooldownMs: number;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  strictness: "basic",
+  l1Enabled: true,
+  l2Enabled: false,
+  l3Enabled: false,
+  widget: { corner: "bottom-right", size: "normal", autoCollapse: true },
+  autoGoalFromSearch: true,
+  llmNormalize: true,
+  allowedChannels: [],
+  geminiApiKey: "",
+  warningCooldownMs: 10 * 60 * 1000,
+};
+
+// ---------- 런타임 상태 (background가 관리, content/popup이 구독) ----------
+
+export type SessionPhase = "idle" | "no-goal" | "active";
+
+/** popup 위젯 대시보드와 위젯 UI가 함께 보는 스냅샷 */
+export interface RuntimeState {
+  phase: SessionPhase;
+  goal: Goal | null;
+  sessionId: string | null;
+  /** 현재 세션 실시간 집계 */
+  stats: {
+    watchMs: number;
+    onGoalMs: number;
+    driftCount: number;
+    returnedCount: number;
+  };
+  /** 마지막 판정 (경계 표시용) */
+  lastBand: DriftAssessment["band"] | null;
+}
+
+// ---------- 메시지 프로토콜 (content → background) ----------
+
+export type ContentMessage =
+  | { type: "search-detected"; query: string }
+  | { type: "video-changed"; signal: VideoSignal }
+  | { type: "watch-tick"; videoId: string; band: DriftAssessment["band"] | null; ms: number }
+  | { type: "drift-started"; assessment: DriftAssessment }
+  | { type: "drift-ended"; outcome: "returned" | "goal-changed" }
+  | { type: "warning-response"; level: WarningLevel; response: WarningResponse; assessment: DriftAssessment }
+  | { type: "goal-set"; text: string; source: GoalSource }
+  | { type: "session-end"; by: "tab-close" | "user" | "inactivity" }
+  | { type: "pause-toggle"; paused: boolean }
+  | { type: "get-state" }
+  | { type: "get-settings" };
+
+// ---------- 메시지 프로토콜 (background → content) ----------
+
+export type BackgroundMessage =
+  | { type: "state-changed"; state: RuntimeState }
+  | { type: "settings-changed"; settings: Settings }
+  | { type: "show-warning"; payload: WarningPayload }
+  | { type: "drift-assessment-result"; assessment: DriftAssessment }
+  | { type: "goal-normalized"; goal: Goal };
+
+// ---------- popup/options → background ----------
+
+export type PageMessage =
+  | { type: "get-state" }
+  | { type: "session-end" }
+  | { type: "pause-10min" }
+  | { type: "settings-update"; settings: Partial<Settings> }
+  | { type: "reset-stats" }
+  | { type: "export-csv" };
+
+// ---------- 저장소 키 (chrome.storage.local, "DB 스키마") ----------
+
+export const STORAGE_KEYS = {
+  /** 현재 목적: Goal | null */
+  goal: "ttokbaro:goal",
+  /** 설정: Settings */
+  settings: "ttokbaro:settings",
+  /** 세션 로그: SessionLog[] (90일 보관) */
+  sessions: "ttokbaro:sessions",
+  /** 이탈 상세: DriftEvent[] (90일 보관) */
+  driftEvents: "ttokbaro:drift-events",
+  /** 온보딩 완료 플래그: boolean */
+  onboarded: "ttokbaro:onboarded",
+  /** 일시정지 해제 시각: epoch ms | 0 */
+  pausedUntil: "ttokbaro:paused-until",
+  /** 스키마 버전: number */
+  schemaVersion: "ttokbaro:schema-version",
+} as const;
+
+export const SCHEMA_VERSION = 1;
+
+/** 로그 보관 기간 (ms) — 90일 */
+export const LOG_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+
+// ---------- 관련도 임계 (FR-003) ----------
+
+export const RELEVANCE_THRESHOLDS = {
+  /** 55 이상 = 부합 */
+  onGoal: 55,
+  /** 35~54 = 경계 */
+  borderline: 35,
+} as const;
+
+// ---------- 공통 유틸 ----------
+
+/** 세션 종료 조건: 30분 무활동 (ms) */
+export const SESSION_INACTIVITY_MS = 30 * 60 * 1000;
+
+/** L3 [그래도 볼래요] 카운트다운 (초) */
+export const L3_OVERRIDE_DELAY_SEC = 10;
+
+/** 목적 최대 길이 */
+export const GOAL_MAX_LEN = 50;

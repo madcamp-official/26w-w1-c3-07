@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="400" font-family="Apple SD Gothic Neo, NanumGothic, sans-serif">
+  <rect x="0" y="0" width="960" height="400" fill="#fafafa"/>
+
+  <!-- ===== A: 툴바 팝업 ===== -->
+  <rect x="20" y="20" width="300" height="360" fill="#ffffff" stroke="#d0d0d0" rx="10"/>
+  <text x="170" y="45" font-size="13" fill="#999" text-anchor="middle">A. 툴바 팝업 (대시보드)</text>
+  <rect x="40" y="58" width="260" height="42" fill="#fffdf5" stroke="#e0c000" rx="8"/>
+  <circle cx="60" cy="79" r="11" fill="#FFC107"/>
+  <text x="60" y="84" font-size="10" fill="#5d4010" text-anchor="middle">똑</text>
+  <text x="78" y="76" font-size="11" fill="#333" font-weight="bold">리액트 강의 찾기</text>
+  <circle cx="285" cy="72" r="5" fill="#34a853"/>
+  <text x="78" y="92" font-size="9" fill="#137333">집중 유지 중 · 부합률 83%</text>
+  <rect x="40" y="110" width="260" height="26" fill="#fff" stroke="#eee" rx="6"/>
+  <text x="50" y="127" font-size="9" fill="#666">이 세션</text>
+  <text x="240" y="127" font-size="9" fill="#333" text-anchor="end">23분 · 이탈 2회</text>
+  <text x="50" y="160" font-size="10" fill="#555" font-weight="bold">빠른 조작</text>
+  <rect x="40" y="170" width="80" height="28" fill="#fff" stroke="#bbb" rx="6"/>
+  <text x="80" y="188" font-size="9" fill="#333" text-anchor="middle">10분 일시정지</text>
+  <rect x="125" y="170" width="80" height="28" fill="#fff" stroke="#bbb" rx="6"/>
+  <text x="165" y="188" font-size="9" fill="#333" text-anchor="middle">세션 종료</text>
+  <rect x="210" y="170" width="90" height="28" fill="#fff" stroke="#bbb" rx="6"/>
+  <text x="255" y="188" font-size="9" fill="#333" text-anchor="middle">목적 변경</text>
+  <text x="50" y="225" font-size="10" fill="#555" font-weight="bold">오늘의 요약</text>
+  <rect x="40" y="235" width="260" height="60" fill="#f8f9fa" stroke="#eee" rx="6"/>
+  <rect x="55" y="255" width="230" height="10" fill="#eee" rx="3"/>
+  <rect x="55" y="255" width="150" height="10" fill="#34a853" rx="3"/>
+  <rect x="55" y="270" width="60" height="10" fill="#fbbc04" rx="3"/>
+  <rect x="55" y="285" width="40" height="10" fill="#ea4335" rx="3"/>
+  <text x="185" y="264" font-size="8" fill="#137333">부합 64%</text>
+  <text x="120" y="279" font-size="8" fill="#7a6000">경계 26%</text>
+  <text x="100" y="293" font-size="8" fill="#a44">이탈 10%</text>
+  <rect x="40" y="305" width="125" height="28" fill="#4285f4" rx="6"/>
+  <text x="102" y="323" font-size="10" fill="#fff" text-anchor="middle">상세 리포트</text>
+  <rect x="175" y="305" width="125" height="28" fill="#fff" stroke="#bbb" rx="6"/>
+  <text x="237" y="323" font-size="10" fill="#333" text-anchor="middle">설정</text>
+  <text x="170" y="360" font-size="9" fill="#888" text-anchor="middle">유튜브 탭이 열려 있지 않으면 대기 상태 표시</text>
+
+  <!-- ===== B: 세션 종료 배너 ===== -->
+  <rect x="345" y="20" width="290" height="360" fill="#ffffff" stroke="#d0d0d0" rx="10"/>
+  <text x="490" y="45" font-size="13" fill="#999" text-anchor="middle">B. 세션 종료 배너 (탭 닫기/세션 종료 시)</text>
+  <rect x="365" y="100" width="250" height="70" fill="#0f0f0f" rx="4"/>
+  <text x="490" y="140" font-size="10" fill="#666" text-anchor="middle">[ 유튜브 화면 ]</text>
+  <rect x="365" y="230" width="250" height="100" fill="#e6f4ea" stroke="#34a853" rx="10" stroke-width="1.5"/>
+  <text x="490" y="260" font-size="12" fill="#137333" text-anchor="middle" font-weight="bold">세션 종료! 잘 다녀왔어요</text>
+  <text x="490" y="282" font-size="10" fill="#137333" text-anchor="middle">41분 중 34분을 목적에 맞게 시청 (83%)</text>
+  <text x="490" y="298" font-size="10" fill="#666" text-anchor="middle">이탈 2회 · 복귀 성공 2회 · 최대 이탈 6분</text>
+  <rect x="415" y="308" width="70" height="20" fill="#fff" stroke="#bbb" rx="5"/>
+  <text x="450" y="322" font-size="9" fill="#333" text-anchor="middle">리포트 보기</text>
+  <rect x="495" y="308" width="60" height="20" fill="#fff" stroke="#bbb" rx="5"/>
+  <text x="525" y="322" font-size="9" fill="#333" text-anchor="middle">닫기</text>
+
+  <!-- ===== C: 옵션 페이지 - 리포트 ===== -->
+  <rect x="660" y="20" width="280" height="360" fill="#ffffff" stroke="#d0d0d0" rx="10"/>
+  <text x="800" y="45" font-size="13" fill="#999" text-anchor="middle">C. 옵션 페이지 — 상세 리포트</text>
+  <rect x="675" y="55" width="250" height="30" fill="#fff" stroke="#ddd" rx="4"/>
+  <text x="710" y="74" font-size="11" fill="#111" font-weight="bold">똑바로 · 리포트</text>
+  <rect x="990" y="60" width="0" height="0" fill="none"/>
+  <rect x="770" y="62" width="70" height="16" fill="#f1f3f4" rx="8"/>
+  <text x="795" y="74" font-size="8" fill="#333" text-anchor="middle">일간</text>
+  <rect x="840" y="62" width="70" height="16" fill="#4285f4" rx="8"/>
+  <text x="865" y="74" font-size="8" fill="#fff" text-anchor="middle">주간</text>
+  <rect x="675" y="95" width="250" height="90" fill="#f8f9fa" stroke="#eee" rx="6"/>
+  <text x="685" y="113" font-size="9" fill="#666">주간 부합률 추이</text>
+  <rect x="700" y="150" width="20" height="25" fill="#34a853" rx="2"/>
+  <rect x="730" y="138" width="20" height="37" fill="#34a853" rx="2"/>
+  <rect x="760" y="155" width="20" height="20" fill="#34a853" rx="2"/>
+  <rect x="790" y="130" width="20" height="45" fill="#34a853" rx="2"/>
+  <rect x="820" y="145" width="20" height="30" fill="#fbbc04" rx="2"/>
+  <rect x="850" y="160" width="20" height="15" fill="#ea4335" rx="2"/>
+  <text x="685" y="180" font-size="7" fill="#999">월 화 수 목 금 토 일</text>
+  <text x="675" y="205" font-size="9" fill="#555" font-weight="bold">이탈 로그</text>
+  <rect x="675" y="212" width="250" height="26" fill="#fff" stroke="#eee" rx="4"/>
+  <text x="683" y="228" font-size="8" fill="#333">14:02 고양이 컴파일 영상 · 관련도 8%</text>
+  <text x="915" y="228" font-size="8" fill="#34a853" text-anchor="end">복귀</text>
+  <rect x="675" y="242" width="250" height="26" fill="#fff" stroke="#eee" rx="4"/>
+  <text x="683" y="258" font-size="8" fill="#333">15:40 리액트 vs 뷰 비교 · 관련도 61%</text>
+  <text x="915" y="258" font-size="8" fill="#999" text-anchor="end">유지</text>
+  <rect x="675" y="272" width="250" height="26" fill="#fff" stroke="#eee" rx="4"/>
+  <text x="683" y="288" font-size="8" fill="#333">17:11 게임 하이라이트 · 관련도 3%</text>
+  <text x="915" y="288" font-size="8" fill="#ea4335" text-anchor="end">이탈 6분</text>
+  <rect x="675" y="315" width="120" height="26" fill="#fff" stroke="#bbb" rx="6"/>
+  <text x="735" y="332" font-size="9" fill="#333" text-anchor="middle">CSV 내보내기</text>
+  <rect x="805" y="315" width="120" height="26" fill="#fff" stroke="#bbb" rx="6"/>
+  <text x="865" y="332" font-size="9" fill="#333" text-anchor="middle">통계 초기화</text>
+</svg>
