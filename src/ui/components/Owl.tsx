@@ -97,15 +97,14 @@ export function Owl({
   );
 }
 
-/** 앰버 원형 로고 — 와이어프레임의 '똑' 마크 */
+/**
+ * 로고 마크 — 마스코트 부엉이 v2 (proud).
+ * v0.1.3까지는 '똑' 텍스트 배지였으나 캐릭터로 통일했다 (feedback: 로고가 텍스트 배지).
+ */
 export function LogoMark({ size = 24, className = "" }: { size?: number; className?: string }) {
   return (
-    <span
-      aria-hidden
-      className={`inline-flex shrink-0 select-none items-center justify-center rounded-full bg-goal font-bold leading-none text-ink ${className}`}
-      style={{ width: size, height: size, fontSize: Math.max(10, size * 0.46) }}
-    >
-      똑
+    <span aria-hidden className={`inline-flex shrink-0 select-none items-center justify-center ${className}`} style={{ width: size, height: size }}>
+      <Owl mood="proud" size={size} />
     </span>
   );
 }

@@ -264,7 +264,9 @@ export type PageMessage =
   | { type: "reset-stats" }
   | { type: "export-csv" }
   /** [연결 테스트] — 콘텐츠(온보딩) 스크립트의 CORS 제약 회피 목적의 background 경유 ping (FR-008) */
-  | { type: "llm-ping"; provider: LlmProvider; apiKey: string; model?: string };
+  | { type: "llm-ping"; provider: LlmProvider; apiKey: string; model?: string }
+  /** 옵션 페이지 열기 — 콘텐츠의 window.open(chrome-extension://)은 차단되므로 background가 탭을 만든다 (v0.1.3 픽스) */
+  | { type: "open-options"; hash: "report" | "settings" };
 
 // ---------- 저장소 키 (chrome.storage.local, "DB 스키마") ----------
 

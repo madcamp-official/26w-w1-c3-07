@@ -170,20 +170,22 @@ export function downloadCsv(filename: string, csv: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** 옵션 페이지의 리포트/설정 뷰를 해시로 연다 (S4 하단 → S5-B/S6) */
+/**
+ * 옵션 페이지의 리포트/설정 뷰를 해시로 연다 (S4 하단 → S5-B/S6).
+ * v0.1.3 픽스 — 콘텐츠 스크립트에는 chrome.tabs가 없고 웹페이지의
+ * window.open(chrome-extension://…)는 Chrome이 차단한다("차단됨" 에러).
+ * background에 탭 생성을 위임해 모든 컨텍스트에서 연다.
+ */
 export function openOptionsPage(hash: "report" | "settings"): void {
-  const rel = `src/options/index.html#${hash}`;
-  if (typeof chrome !== "undefined" && chrome.runtime?.getURL) {
-    const url = chrome.runtime.getURL(rel);
-    if (chrome.tabs?.create) {
-      void chrome.tabs.create({ url });
+  try {
+    if (typeof chrome !== "undefined" && chrome.runtime?.id) {
+      void chrome.runtime.sendMessage({ type: "open-options", hash }, () => void chrome.runtime.lastError);
       return;
     }
-    window.open(url, "_blank");
-    return;
+  } catch {
+    // 확장 컨텍스트 무효 — 개발 프리뷰 폴백
   }
-  // 개발 프리뷰(vite dev server) 폴백
-  window.open(`/${rel}`, "_blank");
+  window.open(`/src/options/index.html#${hash}`, "_blank");
 }
 
 // ---------- 위젯 자유 위치 (FR-012) ----------

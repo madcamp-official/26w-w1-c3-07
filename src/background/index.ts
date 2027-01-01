@@ -82,7 +82,8 @@ function asPageMessage(raw: unknown): PageMessage | null {
     type !== "settings-update" &&
     type !== "reset-stats" &&
     type !== "export-csv" &&
-    type !== "llm-ping"
+    type !== "llm-ping" &&
+    type !== "open-options"
   ) {
     return null;
   }
@@ -107,6 +108,13 @@ async function handlePageMessage(msg: PageMessage): Promise<unknown> {
       await store.clearLogs();
       await manager.resetStats();
       return { type: "state-changed", state: manager.getState() };
+    }
+    case "open-options": {
+      // v0.1.3 — 콘텐츠 스크립트는 chrome.tabs가 없고 웹페이지의 window.open(chrome-extension://)
+      // 은 Chrome에 차단된다. background가 탭을 만들어 연다 (세션 종료 배너 [리포트 보기] 등).
+      const url = chrome.runtime.getURL(`src/options/index.html#${msg.hash}`);
+      await chrome.tabs.create({ url, active: true });
+      return { ok: true };
     }
     case "llm-ping": {
       // FR-008 — 콘텐츠 스크립트(온보딩)의 CORS 제약 때문에 background에서 대신 호출한다.
