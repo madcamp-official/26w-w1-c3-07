@@ -3,7 +3,7 @@
  * 상태 색은 styles.css @theme 토큰(ongoal/borderline/drift/goal/action)과 대비 보정 토큰만 사용한다.
  */
 import { RELEVANCE_THRESHOLDS } from "../core/types";
-import type { DriftEvent, GoalSource } from "../core/types";
+import type { DriftEvent, GoalSource, WidgetPosition } from "../core/types";
 import type { DailyBands } from "./store";
 
 /** 관련도 밴드 — DriftAssessment.band와 동일한 어휘 */
@@ -177,4 +177,25 @@ export function openOptionsPage(hash: "report" | "settings"): void {
   }
   // 개발 프리뷰(vite dev server) 폴백
   window.open(`/${rel}`, "_blank");
+}
+
+// ---------- 위젯 자유 위치 (FR-012) ----------
+/**
+ * 위젯 위치를 뷰포트 안으로 clamp한다 (FR-012).
+ * 순수 함수 — 컴포넌트는 window.innerWidth/innerHeight를 넘겨 호출한다.
+ */
+export function clampWidgetPosition(
+  pos: WidgetPosition,
+  width: number,
+  height: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  margin = 16,
+): WidgetPosition {
+  const maxX = Math.max(margin, viewportWidth - width - margin);
+  const maxY = Math.max(margin, viewportHeight - height - margin);
+  return {
+    x: Math.round(Math.min(Math.max(pos.x, margin), maxX)),
+    y: Math.round(Math.min(Math.max(pos.y, margin), maxY)),
+  };
 }

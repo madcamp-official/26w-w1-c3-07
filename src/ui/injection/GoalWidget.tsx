@@ -1,6 +1,6 @@
 /**
  * S2 목적 위젯 — pill/카드/편집 3상태 (FR-001).
- * - 드래그 4코너 스냅 (위치는 settings.widget.corner로 저장)
+ * - 자유 위치 드래그 — 위치는 settings.widget.position에 저장 (FR-012)
  * - 플레이어 겹침 자동 축소 (playerRect prop + settings.widget.autoCollapse)
  * - x 버튼 10분 숨김, 일시정지 중 반투명 + [재개], 목적 갱신 하이라이트
  */
@@ -10,6 +10,7 @@ import { BandStackBar } from "../components/Bars";
 import { LogoMark } from "../components/Owl";
 import { btnGhost, btnGoal, btnGhostDanger, inputBase } from "../components/controls";
 import {
+  clampWidgetPosition,
   estimateSessionBands,
   fmtDuration,
   fmtElapsed,
@@ -20,7 +21,7 @@ import {
   todayBandsOf,
   type WidgetCorner,
 } from "../format";
-import { GOAL_MAX_LEN } from "../../core/types";
+import { GOAL_MAX_LEN, type WidgetPosition } from "../../core/types";
 import { selectPaused } from "../store";
 import type { GoalSource, Settings } from "../../core/types";
 import type { BandSplit } from "../components/Bars";
@@ -36,33 +37,68 @@ const cornerStyle: Record<WidgetCorner, CSSProperties> = {
   "top-left": { left: MARGIN, top: MARGIN },
 };
 
-function pickCorner(x: number, y: number): WidgetCorner {
-  const right = x > window.innerWidth / 2;
-  const bottom = y > window.innerHeight / 2;
-  return bottom ? (right ? "bottom-right" : "bottom-left") : right ? "top-right" : "top-left";
-}
-
 /** 포인터가 이 이상 움직여야 드래그로 확정한다 (U-6 클릭 보호) */
 const DRAG_THRESHOLD_PX = 4;
 
-/** 포인터 드래그 → 가장 가까운 코너 스냅. 이동이 있었으면 클릭을 무시한다. */
-function useCornerDrag(initial: WidgetCorner, commit: (c: WidgetCorner) => void) {
-  const [corner, setCorner] = useState<WidgetCorner>(initial);
+/**
+ * 포인터 드래그 → 자유 위치 이동 (FR-012).
+ * 이동이 있었으면(임계값 통과) 클릭을 무시하고, 놓을 때 뷰포트 clamp 후 commit한다.
+ * 드래그 중에는 로컬 state로 구동(설정 저장 라운드트립 지연 없음), 리사이즈 시 clamp 보정.
+ */
+function useFreeDrag(
+  initial: WidgetPosition | null,
+  commit: (pos: WidgetPosition) => void,
+  getContainer: () => HTMLElement | null,
+) {
+  const [pos, setPos] = useState<WidgetPosition | null>(initial);
   const [dragging, setDragging] = useState(false);
   const draggedRef = useRef(false);
+  const sizeRef = useRef({ width: 0, height: 0 });
 
   useEffect(() => {
-    setCorner(initial);
+    setPos(initial);
   }, [initial]);
+
+  // 뷰포트 축소 등으로 저장 위치가 밖으로 나가면 시각적으로만 clamp 보정한다 (FR-012 예외)
+  useEffect(() => {
+    const onResize = () => {
+      setPos((prev) =>
+        prev === null || sizeRef.current.width === 0
+          ? prev
+          : clampWidgetPosition(
+              prev,
+              sizeRef.current.width,
+              sizeRef.current.height,
+              window.innerWidth,
+              window.innerHeight,
+            ),
+      );
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   const startDrag = (e: ReactPointerEvent) => {
     if (e.button !== 0) return;
     const el = e.currentTarget as HTMLElement;
+    const container = getContainer();
+    const rect = (container ?? el).getBoundingClientRect();
+    sizeRef.current = { width: rect.width, height: rect.height };
+    const grabOffsetX = e.clientX - rect.left;
+    const grabOffsetY = e.clientY - rect.top;
     el.setPointerCapture(e.pointerId);
     draggedRef.current = false;
     setDragging(true);
     const startX = e.clientX;
     const startY = e.clientY;
+    const track = (ev: PointerEvent): WidgetPosition =>
+      clampWidgetPosition(
+        { x: ev.clientX - grabOffsetX, y: ev.clientY - grabOffsetY },
+        sizeRef.current.width,
+        sizeRef.current.height,
+        window.innerWidth,
+        window.innerHeight,
+      );
     const move = (ev: PointerEvent) => {
       // U-6 — 클릭 판정을 위한 이동 임계값: 미세한 손떨림으로 드래그가 확정되어
       // x 버튼·클릭이 무시되는 실패를 막는다
@@ -70,19 +106,22 @@ function useCornerDrag(initial: WidgetCorner, commit: (c: WidgetCorner) => void)
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD_PX) return;
         draggedRef.current = true;
       }
-      setCorner(pickCorner(ev.clientX, ev.clientY));
+      setPos(track(ev));
     };
     const up = (ev: PointerEvent) => {
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
       setDragging(false);
-      if (draggedRef.current) commit(pickCorner(ev.clientX, ev.clientY));
+      if (draggedRef.current) {
+        const final = track(ev);
+        setPos(final);
+        commit(final);
+      }
     };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
   };
-
-  return { corner, dragging, startDrag, wasDragged: () => draggedRef.current };
+  return { pos, dragging, startDrag, wasDragged: () => draggedRef.current };
 }
 
 // ---------- 프레젠테이션 ----------
@@ -90,6 +129,8 @@ function useCornerDrag(initial: WidgetCorner, commit: (c: WidgetCorner) => void)
 export interface GoalWidgetViewProps {
   mode: WidgetMode;
   corner: WidgetCorner;
+  /** 사용자가 저장한 자유 위치 — null이면 corner 기본 배치 (FR-012) */
+  position: WidgetPosition | null;
   size: Settings["widget"]["size"];
   autoCollapse: boolean;
   paused: boolean;
@@ -111,11 +152,15 @@ export interface GoalWidgetViewProps {
   onEditSubmit(text: string): void;
   onEndSession(): void;
   onResume(): void;
-  onCornerCommit(corner: WidgetCorner): void;
+  onPositionCommit(position: WidgetPosition): void;
 }
 
 export function GoalWidgetView(props: GoalWidgetViewProps) {
-  const { corner, dragging, startDrag, wasDragged } = useCornerDrag(props.corner, props.onCornerCommit);
+  const { pos, dragging, startDrag, wasDragged } = useFreeDrag(
+    props.position,
+    props.onPositionCommit,
+    () => boxRef.current,
+  );
   const boxRef = useRef<HTMLDivElement | null>(null);
   const collapsedByPlayer = useRef(false);
   /** 축소를 유발했던 playerRect — 같은 rect에서의 재판정 루프(card↕pill 플립플롭)를 막는다 (F-2) */
@@ -221,7 +266,7 @@ export function GoalWidgetView(props: GoalWidgetViewProps) {
       >
         <div
           onPointerDown={beginDrag}
-          title="드래그해서 코너로 옮길 수 있어요"
+          title="드래그해서 원하는 위치로 옮길 수 있어요"
           className="-mx-1 -mt-1 mb-2 flex cursor-grab items-center gap-1.5 rounded-lg px-1 py-0.5 active:cursor-grabbing"
         >
           <LogoMark size={22} />
@@ -275,7 +320,7 @@ export function GoalWidgetView(props: GoalWidgetViewProps) {
     <div
       ref={boxRef}
       className="pointer-events-none absolute"
-      style={{ ...cornerStyle[corner], zIndex: OVERLAY_Z.widget }}
+      style={{ ...(pos !== null ? { left: pos.x, top: pos.y } : cornerStyle[props.corner]), zIndex: OVERLAY_Z.widget }}
     >
       <div className={`pointer-events-auto ${dragging ? "" : "transition-[top,left,bottom,right] duration-200"}`}>
         {body}
@@ -400,6 +445,7 @@ export function GoalWidget({ store }: { store: TtokbaroStore }) {
     <GoalWidgetView
       mode={mode}
       corner={settings.widget.corner}
+      position={settings.widget.position ?? null}
       size={settings.widget.size}
       autoCollapse={settings.widget.autoCollapse}
       paused={paused}
@@ -425,8 +471,8 @@ export function GoalWidget({ store }: { store: TtokbaroStore }) {
       }}
       onEndSession={() => store.getState().endSessionNow()}
       onResume={() => store.getState().resume()}
-      onCornerCommit={(corner) =>
-        store.getState().updateSettings({ widget: { ...settings.widget, corner } })
+      onPositionCommit={(position) =>
+        store.getState().updateSettings({ widget: { ...settings.widget, position } })
       }
     />
   );
