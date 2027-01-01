@@ -12,6 +12,7 @@ import { pingLlm, resolveModel } from "../core/llm";
 import type { BackgroundMessage, PageMessage } from "../core/types";
 import { STORAGE_KEYS } from "../core/types";
 import { asContentMessage, CONTENT_PORT_NAME, SessionManager } from "./session";
+import { asPageMessage, routeRuntimeMessage } from "./routing";
 
 /** popup '10분 일시정지' 지속 시간 */
 const PAUSE_10MIN_MS = 10 * 60 * 1000;
@@ -71,25 +72,6 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
-/** PageMessage 가드 (content 폴백 메시지와 겹치는 get-state/session-end는 page 우선) */
-function asPageMessage(raw: unknown): PageMessage | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const type = (raw as { type?: unknown }).type;
-  if (
-    type !== "get-state" &&
-    type !== "session-end" &&
-    type !== "pause-10min" &&
-    type !== "settings-update" &&
-    type !== "reset-stats" &&
-    type !== "export-csv" &&
-    type !== "llm-ping" &&
-    type !== "open-options"
-  ) {
-    return null;
-  }
-  return raw as PageMessage;
-}
-
 async function handlePageMessage(msg: PageMessage): Promise<unknown> {
   switch (msg.type) {
     case "get-state":
@@ -135,9 +117,12 @@ async function handlePageMessage(msg: PageMessage): Promise<unknown> {
   }
 }
 
-chrome.runtime.onMessage.addListener((raw: unknown, _sender, sendResponse) => {
-  const page = asPageMessage(raw);
-  const content = page === null ? asContentMessage(raw) : null;
+chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
+  // v0.1.4 — 발신자·타입으로 라우팅 판정(세부 규칙은 routing.ts). 겹치는 타입의
+  // session-end는 확장 페이지면 PageMessage(user), 유튜브 탭이면 ContentMessage(by 보존)로 간다.
+  const route = routeRuntimeMessage(raw, typeof sender.url === "string" ? sender.url : undefined);
+  const page = route === "page" ? asPageMessage(raw) : null;
+  const content = page === null && route === "content" ? asContentMessage(raw) : null;
   if (page === null && content === null) return undefined;
 
   const respond = (payload: unknown): void => {

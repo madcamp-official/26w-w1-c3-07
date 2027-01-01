@@ -293,6 +293,8 @@ export const STORAGE_KEYS = {
   llmUsage: "ttokbaro:llm-usage",
   /** 유튜브 홈 검색 안내 pill 1회 닫음 플래그: boolean (U-17) */
   searchHintDismissed: "ttokbaro:search-hint-dismissed",
+  /** 채널 경고 면제 만료시각: Record<채널키, epoch ms> — [계속 보기] 30분 면제가 세션 경계·SW 재시동에도 유지 (v0.1.4) */
+  channelExemptions: "ttokbaro:channel-exemptions",
   /** 스키마 버전: number */
   schemaVersion: "ttokbaro:schema-version",
 } as const;

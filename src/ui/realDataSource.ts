@@ -382,9 +382,10 @@ export function createRealDataSource(): TtokbaroDataSource & RealDataSourceExtra
     },
 
     endSession(by) {
-      // background의 페이지 경로 세션 종료는 항상 by:"user"로 처리한다
-      void by;
-      void sendRuntimeMessage({ type: "session-end" }).catch(() => {});
+      // v0.1.4 — by를 실어 보낸다: background가 발신자를 구분해 라우팅한다.
+      // 콘텐츠 탭(유튜브) 발신이면 ContentMessage(by 유지 — 위젯 [세션 종료]는 user),
+      // 확장 페이지(popup/options) 발신이면 PageMessage(항목 user)로 처리된다.
+      void sendRuntimeMessage({ type: "session-end", by }).catch(() => {});
     },
 
     pause10min() {

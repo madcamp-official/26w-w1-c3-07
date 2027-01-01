@@ -42,6 +42,19 @@ const RETURN_NAVIGATE_DELAY_MS = 200;
 /** 같은 검색어 재검색 시 목적 재설정 대우 최소 간격 (U-1) */
 const SAME_QUERY_REDETECT_MS = 60 * 1000;
 
+/**
+ * v0.1.4 (feedback-3) — 광고(프리롤·미드롤) 재생 중 여부.
+ * 광고 구간에는 판정도 시청 집계도 보류한다: 프리롤 중 수집된 광고 크리에이티브 신호로
+ * 이탈 오판이 확정되면 본영상 재생 후에도 같은 videoId라 재판정되지 않아 세션 전체가
+ * 오염된다(부합률 0% 고정·유령 이탈 카운트 — fail-open 원칙 위반). 셀렉터가 바뀌면
+ * false를 반환해 기존 동작으로 되돌아간다(폴백). */
+function isAdPlaying(): boolean {
+  const player = document.getElementById("movie_player");
+  if (player === null) return false;
+  const classes = player.classList;
+  return classes.contains("ad-showing") || classes.contains("ad-interrupting");
+}
+
 /** 사이드바/엔드스크린 등 '추천으로 이어지는 클릭' 판정 셀렉터 (FR-003 행동 신호) */
 const RECOMMEND_SELECTOR = [
   "ytd-compact-video-renderer",
@@ -80,9 +93,12 @@ function parseSearchQuery(url: string): string | null {
 
 function readVideoTitle(): string {
   // 일반 watch: h1 → 쇼츠: 쇼츠 전용 제목 뷰 → 폴백: 탭 제목
+  // v0.1.4 — h1은 '보이는' 것만 취급한다: /shorts 페이지에는 높이 0의 프리렌더
+  // ytd-watch-metadata(h1 포함)가 상존해 숨은 노드의 빈·스테일 텍스트를 채택하는 일을 막는다.
   const watchH1 = document.querySelector<HTMLElement>("h1.ytd-watch-metadata");
   const fromWatch = watchH1?.textContent?.trim() ?? "";
-  if (fromWatch !== "") return fromWatch.replace(/\s+/g, " ");
+  const watchH1Visible = (watchH1?.getBoundingClientRect().height ?? 0) > 0;
+  if (fromWatch !== "" && watchH1Visible) return fromWatch.replace(/\s+/g, " ");
   // 쇼츠(v0.1.3) — 피드에 여러 인스턴스가 있을 수 있어 '보이는' 것을 취한다
   const shortsTitles = document.querySelectorAll<HTMLElement>(
     "yt-shorts-video-title-view-model h1",
@@ -100,13 +116,32 @@ function readVideoTitle(): string {
 }
 
 function readChannelName(): string {
+  // v0.1.4 — 시청 메타데이터 블록 안의 채널만 우선 본다: 전역 첫 #channel-name 매치는
+  // DOM 순서에 따라 추천 사이드바 첫 항목의 채널로 오매칭되곤 했다(feedback-3 검증 D1).
+  // 오매칭되면 keep-watching 채널 면제가 잘못된 키로 저장돌어 다른 채널의 이탈 경고까지 봉쇄된다.
+  // 단 /shorts 페이지에는 높이 0·채널명이 빈 ytd-watch-metadata 프리렌더 노드가 상존한다 —
+  // '보이는' 메타데이터만 취급하고 숨은 노드는 건너뛴다(쇼츠 경고 fail-open 회귀 방어).
+  const metadataBlocks = document.querySelectorAll<HTMLElement>("ytd-watch-metadata");
+  for (const metadata of metadataBlocks) {
+    if (metadata.getBoundingClientRect().height <= 0) continue; // 숨은 프리렌더 노드 — 무시
+    // 메타데이터가 보이는데 채널이 아직 비어 있으면 빈 값(fail-open — 판정 보류)로 둔다.
+    const el =
+      metadata.querySelector<HTMLElement>("#channel-name") ??
+      metadata.querySelector<HTMLElement>("ytd-channel-name");
+    return dedupeChannelName(el?.textContent ?? "");
+  }
+  // 쇼츠(v0.1.3) — 채널 바의 핸들 표시. 피드에 여러 인스턴스가 있을 수 있어 '보이는' 것을 취한다.
+  const shortsBars = document.querySelectorAll<HTMLElement>(
+    "yt-reel-channel-bar-view-model .ytReelChannelBarViewModelChannelName",
+  );
+  for (const bar of shortsBars) {
+    if (bar.getBoundingClientRect().height > 0) return dedupeChannelName(bar.textContent ?? "");
+  }
+  // 폴백: 메타데이터 블록 자체가 없는 레거시 레이아웃에서만 전역 검색
+  if (metadataBlocks.length > 0) return "";
   const el =
     document.querySelector<HTMLElement>("#channel-name") ??
-    document.querySelector<HTMLElement>("ytd-channel-name") ??
-    // 쇼츠(v0.1.3) — 채널 바의 핸들 표시
-    document.querySelector<HTMLElement>(
-      "yt-reel-channel-bar-view-model .ytReelChannelBarViewModelChannelName",
-    );
+    document.querySelector<HTMLElement>("ytd-channel-name");
   // F-7 — DOM 수집 단계에서 채널명 반복("코딩애플 코딩애플")을 정리한다
   return dedupeChannelName(el?.textContent ?? "");
 }
@@ -157,8 +192,14 @@ function collectVideoSignal(videoId: string, allowTitleFallback: boolean): Video
   const watchH1 = document.querySelector<HTMLElement>("h1.ytd-watch-metadata");
   const shortsTitle = [...document.querySelectorAll<HTMLElement>("yt-shorts-video-title-view-model h1")]
     .find((el) => el.textContent?.trim() !== "" && el.getBoundingClientRect().height > 0);
-  const hasPrimaryTitle = (watchH1?.textContent?.trim() ?? "") !== "" || shortsTitle !== undefined;
-  if (!hasPrimaryTitle && !allowTitleFallback) return null; // 전환 중 — 다음 폴링에서 재시도
+  const hasPrimaryTitle =
+    ((watchH1?.textContent?.trim() ?? "") !== "" &&
+      (watchH1?.getBoundingClientRect().height ?? 0) > 0) ||
+    shortsTitle !== undefined;
+  // v0.1.4 — 채널도 함께 기다린다: 제목만 먼저 렌더된 시점에 수집하면 채널이 비어 있어
+  // 가중 점수가 깎이거나(오탐) F-5 보류로 흘린다. 재시도 소진 후에는 빈 채널도 수용한다.
+  const hasChannel = readChannelName() !== "";
+  if ((!hasPrimaryTitle || !hasChannel) && !allowTitleFallback) return null; // 전환 중 — 다음 폴링에서 재시도
 
   const title = readVideoTitle();
   if (title === "") return null;
@@ -279,6 +320,9 @@ function detectVideoChange(): void {
     return;
   }
   if (videoId === currentVideoId) return;
+  // v0.1.4 — 광고 중에는 신호를 수집하지 않는다(광고 종료 후 다음 폴링에서 재수집).
+  // 재시도 카운트도 태우지 않는다 — 광고 길이만큼 대기한다.
+  if (isAdPlaying()) return;
   // v0.1.3 — 타이틀 폴백은 재시도 소진 후에만 허용한다(스테일 제목 오판 방어).
   // SIGNAL_RETRY_MAX(10초) 안에 h1이 렌더되지 않으면 document.title로 판정을 이어간다.
   const signal = collectVideoSignal(videoId, signalRetryCount >= SIGNAL_RETRY_MAX);
@@ -316,6 +360,7 @@ function tickWatch(): void {
   updatePlayerRect();
   if (currentVideoId === null) return;
   if (document.visibilityState !== "visible") return; // 백그라운드 탭은 시청으로 세지 않는다
+  if (isAdPlaying()) return; // v0.1.4 — 광고 시청은 목적 시청도 이탈도 아니다 — 집계 보류
   const video = activeVideoElement();
   if (video === null || video.paused || video.ended) return;
   dataSource.sendContentMessage({

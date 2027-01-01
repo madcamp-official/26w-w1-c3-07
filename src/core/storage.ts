@@ -348,4 +348,21 @@ export class TtokbaroStore {
       .slice(-14);
     await this.storage.set({ [STORAGE_KEYS.dailyBands]: pruned });
   }
+
+  // ---------- 채널 경고 면제 (FR-004 · v0.1.4 — 세션 경계·SW 재시작에도 유지) ----------
+
+  /** 만료분을 정리해 {채널키: 만료 epoch ms} 반환 (기본 현재 시각 기준) */
+  async getChannelExemptions(now: number = Date.now()): Promise<Record<string, number>> {
+    const raw = (await this.storage.get([STORAGE_KEYS.channelExemptions]))[STORAGE_KEYS.channelExemptions];
+    if (typeof raw !== "object" || raw === null) return {};
+    const out: Record<string, number> = {};
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof value === "number" && Number.isFinite(value) && value > now) out[key] = value;
+    }
+    return out;
+  }
+
+  async setChannelExemptions(map: Record<string, number>): Promise<void> {
+    await this.storage.set({ [STORAGE_KEYS.channelExemptions]: map });
+  }
 }

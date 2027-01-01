@@ -164,6 +164,16 @@ export function decideWarningLevel(strictness: Strictness, repeat: boolean): War
   return repeat ? 3 : 2;
 }
 
+/**
+ * v0.1.4 — 설정의 "L1·L2·L3 사용" 체크박스를 경고 발화에 반영한다 (feedback-3 · Notion #4).
+ * 꺼진 레벨로 계산된 경고는 표시하지 않는다(이탈 로그·드리프트 카운트는 유지).
+ */
+export function isWarningLevelEnabled(settings: Settings, level: WarningLevel): boolean {
+  if (level === 1) return settings.l1Enabled;
+  if (level === 2) return settings.l2Enabled;
+  return settings.l3Enabled;
+}
+
 export class SessionManager {
   private settings: Settings = DEFAULT_SETTINGS;
   private goal: Goal | null = null;
@@ -183,6 +193,14 @@ export class SessionManager {
   private lastDailyPersistAt = 0;
   /** 세션 로그 진행 저장 시각 (SESSION_LOG_PERSIST_MS 스로틀) */
   private lastSessionLogPersistAt = 0;
+  /**
+   * 판정 대기 중(band=null) watch-tick의 시청시간 — v0.1.4(feedback-3).
+   * 새 영상 재생 직후~판정(drift-assessment-result) 도착 전 틱을 즉시 비부합으로
+   * 세면 부합률 게이지가 100%가 아닌 값(예: 86%)부터 시작한다. 판정 확정 시점에
+   * 해당 영상의 대기분을 확정 band로 소급 귀속한다.
+   */
+  private pendingWatchMs = 0;
+  private pendingWatchVideoId: string | null = null;
   private readonly channelExemptUntil = new Map<string, number>();
   /** init() 1회 보장 — 초기 메시지가 기본 설정으로 판정되는 것을 막는다 (F-4) */
   private initPromise: Promise<void> | null = null;
@@ -230,6 +248,10 @@ export class SessionManager {
     }
     this.pausedUntil = await this.store.getPausedUntil();
     this.dailyBands = await this.store.getDailyBands();
+    // v0.1.4 — 채널 면제는 세션 경계·SW 재시작에도 유지된다(스토리지 로드, 만료분은 프린) (FR-004)
+    for (const [key, until] of Object.entries(await this.store.getChannelExemptions(this.now()))) {
+      this.channelExemptUntil.set(key, until);
+    }
 
     const open = (await this.store.getSessionLogs())
       .filter((log) => log.endedAt === null)
@@ -316,11 +338,16 @@ export class SessionManager {
     this.broadcast({ type: "state-changed", state: this.buildState() });
   }
 
-  /** 세션 종료 (by: content session-end / popup session-end / 무활동 역산) */
+  /** 세션 종료 (by: content session-end / popup session-end / 무활동 역산)
+   *  v0.1.4 — 사용자가 명시적으로 종료한 세션은 목적·위젯 위치까지 초기화한다. */
   async endSession(by: "tab-close" | "user" | "inactivity"): Promise<void> {
-    if (this.session === null) return;
+    if (this.session === null) {
+      // 진행 세션은 없지만 TTL 복원 목적이 남아 있을 수 있다 — 명시적 종료면 함께 정리한다
+      if (by === "user") await this.clearGoalAndWidgetPosition();
+      return;
+    }
     const endedAt = by === "inactivity" ? this.session.lastActivityAt : this.now();
-    await this.closeSession(endedAt);
+    await this.closeSession(endedAt, by);
   }
 
   /**
@@ -334,6 +361,8 @@ export class SessionManager {
     this.lastDailyPersistAt = 0;
     this.lastBand = null;
     this.drift = null;
+    this.pendingWatchMs = 0;
+    this.pendingWatchVideoId = null;
     if (this.session !== null) {
       this.session = {
         ...this.session,
@@ -359,7 +388,7 @@ export class SessionManager {
   private async touch(): Promise<void> {
     const t = this.now();
     if (this.session !== null && t - this.session.lastActivityAt >= SESSION_INACTIVITY_MS) {
-      await this.closeSession(this.session.lastActivityAt);
+      await this.closeSession(this.session.lastActivityAt, "inactivity");
     }
     if (this.session === null) {
       await this.openSession(t);
@@ -399,11 +428,24 @@ export class SessionManager {
     this.lastL1At = null;
     this.lastSearchAt = null;
     this.lastSessionLogPersistAt = startedAt;
-    this.channelExemptUntil.clear();
+    this.pendingWatchMs = 0;
+    this.pendingWatchVideoId = null;
     await this.store.appendSessionLog(this.snapshotLog(this.session, null));
   }
 
-  private async closeSession(endedAt: number): Promise<void> {
+  /** v0.1.4 — 사용자 명시적 종료 시 목적·위젯 위치를 완전 초기화 (feedback-3) */
+  private async clearGoalAndWidgetPosition(): Promise<void> {
+    this.goal = null;
+    await this.store.setGoal(null);
+    if (this.settings.widget.position != null) {
+      await this.applySettings({ widget: { position: null } });
+    }
+  }
+
+  private async closeSession(
+    endedAt: number,
+    by: "tab-close" | "user" | "inactivity" = "tab-close",
+  ): Promise<void> {
     const session = this.session;
     if (session === null) return;
     if (this.drift !== null) {
@@ -416,17 +458,22 @@ export class SessionManager {
     this.nonGoalStreak = 0;
     this.lastL1At = null;
     this.lastSearchAt = null;
-    this.channelExemptUntil.clear();
+    this.pendingWatchMs = 0;
+    this.pendingWatchVideoId = null;
     await this.store.updateSessionLog(this.snapshotLog(session, endedAt));
     await this.flushDailyBands();
     // FR-002(v0.1.3) — 세션이 끝나도 목적을 지우지 않고 종료+GOAL_TTL_MS의 복원 만료 시각을
     // 찍어 보존한다(메모리·스토리지 동일 사본 — phase는 idle이라 위젯은 숨겨진다).
     // TTL 안에 재방문(새로고침·탭 재오픈)하면 openSession이 목적을 그대로 복원하고,
     // 만료됐으면 버린다. SW 재시작은 doInit이 같은 판정을 한다.
-    if (this.goal !== null) {
+    // v0.1.4(feedback-3) — 단, 사용자가 [세션 종료]로 명시적으로 닫은 경우는 예외:
+    // 목적을 비우고 위젯 위치도 초기화한다(재방문 시 낡은 목적이 배너로 부활하는 문제).
+    if (by === "user") {
+      await this.clearGoalAndWidgetPosition();
+    } else if (this.goal !== null) {
       this.goal = { ...this.goal, expiresAt: endedAt + GOAL_TTL_MS };
+      await this.store.setGoal(this.goal);
     }
-    await this.store.setGoal(this.goal);
     this.broadcast({ type: "state-changed", state: this.buildState() });
   }
 
@@ -488,6 +535,7 @@ export class SessionManager {
       };
       this.lastBand = assessment.band;
       this.nonGoalStreak = 0;
+      await this.settlePendingWatch(msg.signal.videoId, assessment.band);
       reply({ type: "drift-assessment-result", assessment });
       this.broadcast({ type: "state-changed", state: this.buildState() });
       return;
@@ -510,6 +558,8 @@ export class SessionManager {
     const assessment = await this.refineWithLlm(msg.signal, this.goal, heuristic, action);
     this.lastBand = assessment.band;
     this.nonGoalStreak = assessment.band === "on-goal" ? 0 : this.nonGoalStreak + 1;
+    // v0.1.4 — 이 영상의 판정 대기 중 틱을 확정 band로 소급 귀속한다 (게이지 100% 시작)
+    await this.settlePendingWatch(msg.signal.videoId, assessment.band);
     // 이탈 중에 목적 부합 영상으로 돌아왔다면(drift-ended 누락 보완) 에피소드를 복귀로 닫는다
     if (assessment.band === "on-goal" && this.drift !== null) {
       await this.closeDriftEpisode(t, { outcome: "returned" });
@@ -572,13 +622,16 @@ export class SessionManager {
     // 일시정지 중에도 시청 시간은 측정한다(경고만 멈춤 — 리포트 정확성 우선)
     const ms = Math.max(0, msg.ms);
     this.session.watchMs += ms;
-    if (msg.band === "on-goal") {
-      this.session.onGoalMs += ms;
-      this.nonGoalStreak = 0;
-    }
-    if (msg.band !== null) {
-      this.lastBand = msg.band;
-      await this.recordDailyBand(msg.band, ms);
+    if (msg.band === null) {
+      // v0.1.4 — 판정 대기 구간: 즉시 비부합으로 세지 않고 판정 확정 시 소급 귀속한다.
+      // 다른 영상의 미해결 대기분은 귀속 불가 — 폐기한다(fail-open, watchMs에는 남는다).
+      if (this.pendingWatchVideoId !== msg.videoId) {
+        this.pendingWatchMs = 0;
+        this.pendingWatchVideoId = msg.videoId;
+      }
+      this.pendingWatchMs += ms;
+    } else {
+      await this.applyWatchTickBand(msg.band, ms);
     }
     // watchMs·lastActivityAt 진행상황을 주기 저장 — 크래시 시에도 무활동 역산이 정확하다
     const t = this.now();
@@ -587,6 +640,26 @@ export class SessionManager {
       await this.flushSessionLog();
     }
     this.broadcast({ type: "state-changed", state: this.buildState() });
+  }
+
+  /** band가 확정된 시청시간의 공통 반영: 부합 누적·lastBand·일간 3색 집계 */
+  private async applyWatchTickBand(band: DriftAssessment["band"], ms: number): Promise<void> {
+    if (this.session === null) return;
+    if (band === "on-goal") {
+      this.session.onGoalMs += ms;
+      this.nonGoalStreak = 0;
+    }
+    this.lastBand = band;
+    await this.recordDailyBand(band, ms);
+  }
+
+  /** 판정 대기 중이던 시청시간을 확정 band로 소급 귀속 (v0.1.4) */
+  private async settlePendingWatch(videoId: string, band: DriftAssessment["band"]): Promise<void> {
+    if (this.pendingWatchVideoId !== videoId || this.pendingWatchMs <= 0) return;
+    const ms = this.pendingWatchMs;
+    this.pendingWatchMs = 0;
+    this.pendingWatchVideoId = null;
+    await this.applyWatchTickBand(band, ms);
   }
 
   /** watch-tick의 band를 오늘의 일간 3색 집계에 누적하고 (DAILY_PERSIST_MS) 주기로 저장한다 */
@@ -631,6 +704,8 @@ export class SessionManager {
     this.session.driftCount += 1;
     const repeat = this.nonGoalStreak >= 2;
     let level: WarningLevel | null = decideWarningLevel(this.settings.strictness, repeat);
+    // v0.1.4 — 설정의 L1/L2/L3 사용 체크박스가 꺼진 레벨이면 경고를 표시하지 않는다 (Notion #4)
+    if (level !== null && !isWarningLevelEnabled(this.settings, level)) level = null;
     if (level === 1) {
       // L1 빈도 제한: 세션 첫 이탈 1회 + 이후 warningCooldownMs 냉각
       const cooledDown = this.lastL1At === null || t - this.lastL1At >= this.settings.warningCooldownMs;
@@ -685,7 +760,11 @@ export class SessionManager {
     // FR-004: 계속 보기 → 해당 채널 30분 경고 면제
     if (msg.response === "keep-watching" && this.lastSignal !== null) {
       const key = normalizeChannelName(this.lastSignal.channel);
-      if (key !== "") this.channelExemptUntil.set(key, t + CHANNEL_EXEMPT_MS);
+      if (key !== "") {
+        this.channelExemptUntil.set(key, t + CHANNEL_EXEMPT_MS);
+        // v0.1.4 — 세션 경계(탭 니힘·재시작)에도 면제 약속이 유지되도록 스토리지에 기록한다
+        await this.persistChannelExemptions();
+      }
     }
 
     if (this.drift !== null) {
@@ -694,7 +773,10 @@ export class SessionManager {
         warningLevel: msg.level,
       });
     }
-    this.nonGoalStreak = 0;
+    // v0.1.4(feedback-3) — [계속 보기]는 이탈 상태를 유지한 선택이다: 연속 이탈(nonGoalStreak)을
+    // 리셋하지 않아 "이탈 → 계속 보기 → 다른 이탈"이 반복 이탈(L2→L3 사다리)로 이어진다.
+    // 돌아가기·목적 변경은 목적 궤도 복귀이므로 기존대로 리셋한다.
+    if (msg.response !== "keep-watching") this.nonGoalStreak = 0;
     this.broadcast({ type: "state-changed", state: this.buildState() });
   }
 
@@ -723,6 +805,11 @@ export class SessionManager {
       return false;
     }
     return true;
+  }
+
+  /** 채널 면제 맵을 스토리지에 기록 (v0.1.4 — 세션 경계 보존) */
+  private async persistChannelExemptions(): Promise<void> {
+    await this.store.setChannelExemptions(Object.fromEntries(this.channelExemptUntil));
   }
 
   /**

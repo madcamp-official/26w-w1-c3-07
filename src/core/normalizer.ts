@@ -13,7 +13,7 @@
 import { activeLlmConfig, llmComplete, parseGeminiResponse } from "./llm";
 import { GOAL_MAX_LEN } from "./types";
 import type { Settings } from "./types";
-import { isStopword, stripParticles } from "./tokenize";
+import { isStopword } from "./tokenize";
 
 /** FR-002: 응답 목표 1.5초, 상한 3초 타임아웃 */
 const LLM_TIMEOUT_MS = 3000;
@@ -71,14 +71,19 @@ export function parseNormalizeResponse(payload: unknown): string | null {
   return text === null ? null : cleanLlmText(text);
 }
 
-/** 키워드 폴백: 불용어·조사 대략 정리 + 50자 절단한 원문 (FR-002 폴백) */
+/**
+ * 키워드 폴백: 불용어 정리 + 50자 절단한 원문 (FR-002 폴백).
+ * v0.1.4 — 조사 제거(stripParticles)를 여기서 쓰지 않는다: “호랑이”의 끝글자 “이”를
+ * 조사로 오인해 “호랑”으로 왜곡하는 문제(feedback-3 · Notion #1) 때문이다. 어간 추정은
+ * 판정 엔진(tokenize)이 목적·영상 양쪽에 같은 규칙으로 적용하므로 목적문 원문에는
+ * 손대지 않아도 토큰 일치율이 유지된다. 폴백 목적문은 원문 단어를 그대로 보존한다.
+ */
 export function fallbackGoal(query: string): string {
   const words = query
     .normalize("NFC")
     .split(/\s+/)
     .filter((word) => word !== "")
     .map((word) => word.replace(/[.,!?;:~]+$/, ""))
-    .map((word) => stripParticles(word))
     .filter((word) => word !== "" && !isStopword(word));
   const cleaned = words.join(" ");
   return truncateGoal(cleaned === "" ? query.trim() : cleaned);
