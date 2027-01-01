@@ -472,8 +472,10 @@ export class SessionManager {
         (this.lastSearchAt !== null && t - this.lastSearchAt < SEARCH_FRESH_MS),
     };
     const heuristic = assessRelevance(msg.signal, this.goal, action, this.settings.allowedChannels);
-    // FR-010 — 경계(35~54점)일 때만 LLM 의미 판정으로 보강한다. 실패·예산 초과는 휴리스틱 유지.
-    const assessment = await this.refineBorderlineWithLlm(msg.signal, this.goal, heuristic);
+    // FR-010 — 경계(35~54) 또는 맥락 있는 이탈(검색 직후·재생목록 시청)일 때 LLM 의미 판정으로
+    // 보강한다. 실패·예산 초과는 휴리스틱 유지. 한국어 목적×영어 영상처럼 토큰 교집합이 없어도
+    // 사용자 의도 맥락이 있으면 의미 판정을 요청한다(오탐 경고가 미탐보다 위험 — 헌장 P1).
+    const assessment = await this.refineWithLlm(msg.signal, this.goal, heuristic, action);
     this.lastBand = assessment.band;
     this.nonGoalStreak = assessment.band === "on-goal" ? 0 : this.nonGoalStreak + 1;
     // 이탈 중에 목적 부합 영상으로 돌아왔다면(drift-ended 누락 보완) 에피소드를 복귀로 닫는다
@@ -485,18 +487,22 @@ export class SessionManager {
   }
 
   /**
-   * FR-010 — 경계 케이스 LLM 보강.
-   * 조건: 휴리스틱 band가 borderline · llmRelevance ON · 활성 프로바이더 키 있음.
+   * FR-010 — LLM 의미 판정 보강.
+   * 트리거: ① 휴리스틱 band가 borderline ② drift이지만 맥락 신호(재생목록 시청·검색 직후 유입)가 있음.
+   * 조건: llmRelevance ON · 활성 프로바이더 키 있음.
    * 1) 캐시 히트 → 즉시 판정 재사용(API 미호출)
    * 2) 일일 예산 초과 → 휴리스틱 유지(사유만 reasons에 기록)
    * 3) LLM 호출(타임아웃 4초) → 성공 시 판정 교체·사용량 기록·캐시 저장, 실패 시 휴리스틱(fail-open)
    */
-  private async refineBorderlineWithLlm(
+  private async refineWithLlm(
     signal: VideoSignal,
     goal: Goal,
     heuristic: DriftAssessment,
+    action: ActionSignals,
   ): Promise<DriftAssessment> {
-    if (heuristic.band !== "borderline") return heuristic;
+    const contextual = signal.playlist !== undefined || action.freshSearch;
+    const needsLlm = heuristic.band === "borderline" || (heuristic.band === "drift" && contextual);
+    if (!needsLlm) return heuristic;
     if (!this.settings.llmRelevance) return heuristic;
     const cfg = activeLlmConfig(this.settings);
     if (cfg === null) return heuristic;

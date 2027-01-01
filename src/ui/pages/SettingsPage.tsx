@@ -314,7 +314,7 @@ function DataTab({ store }: { store: TtokbaroStore }) {
               checked={settings.llmRelevance}
               onChange={(v) => update({ llmRelevance: v })}
               label="경계 판정 LLM 보강"
-              hint="애매한 영상(경계 점수)만 LLM이 의미로 다시 판단해요 — 하루 40회 상한·결과 캐시, 실패 시 키워드 판정 유지"
+              hint="애매한 영상(경계 점수)이나 검색 직후·재생목록 이탈 판정을 LLM이 의미로 다시 판단해요 — 하루 40회 상한·결과 캐시, 실패 시 키워드 판정 유지"
             />
           </div>
           <p className="text-[12px] leading-relaxed text-ink-soft">

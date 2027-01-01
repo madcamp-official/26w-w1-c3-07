@@ -1,6 +1,6 @@
 {
   "name": "ttokbaro",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "똑바로 — 유튜브 목적 지킴이 Chrome 확장 프로그램",
   "private": true,
   "type": "module",
@@ -29,6 +29,8 @@
     "vitest": "^2.1.8"
   },
   "pnpm": {
-    "onlyBuiltDependencies": ["esbuild"]
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
   }
 }

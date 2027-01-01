@@ -401,7 +401,59 @@ describe("경계 케이스 LLM 판정 보강 (FR-010)", () => {
     expect(assessment.reasons.some((r) => r.includes("일일 예산"))).toBe(true);
   });
 
-  it("부합·이탈 판정(경계 외)은 LLM을 호출하지 않는다 — 무료 한도 보존", async () => {
+  it("드리프트+맥락(검색 직후·재생목록) → LLM 재판정, 맥락 없는 이탌은 미호출 — 무료 한도 보존", async () => {
+    let called = 0;
+    const h = makeHarness({
+      storageData: settingsWithKey,
+      classifyRelevance: async () => {
+        called += 1;
+        return { band: "drift", reason: "x" };
+      },
+    });
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+
+    // ① 검색 직후(freshSearch 유추 +10도 반영) 무관 영상 → drift지만 맥락 신호로 LLM 재판정
+    await h.manager.handleMessage(
+      { type: "video-changed", signal: { videoId: "cat", title: "고양이 컴파일", channel: "냥TV", tags: ["고양이"] } },
+      h.reply,
+    );
+    expect(called).toBe(1);
+    expect(lastAssessment(h).engine).toBe("llm");
+
+    // ② 재생목록 맥락 — 한국어 목적×영어 영상(토큰 교집합 없음, 점수 0)이라도 재판정
+    await h.manager.handleMessage(
+      {
+        type: "video-changed",
+        signal: {
+          videoId: "nn1",
+          title: "But what is a neural network?",
+          channel: "3Blue1Brown",
+          tags: [],
+          playlist: "Neural networks (3B1B)",
+        },
+        action: { recommendChain: 0, autoplay: false, freshSearch: false },
+      },
+      h.reply,
+    );
+    expect(called).toBe(2);
+
+    // ③ 맥락 없는 순수 이탈(검색 15분 경과 + 재생목록 없음) — LLM 미호출
+    h.advance(16 * 60 * 1000);
+    await h.manager.handleMessage(
+      {
+        type: "video-changed",
+        signal: { videoId: "cat2", title: "고양이 컴파일 2", channel: "냥TV", tags: ["고양이"] },
+        action: { recommendChain: 0, autoplay: false, freshSearch: false },
+      },
+      h.reply,
+    );
+    expect(called).toBe(2);
+    expect(lastAssessment(h).band).toBe("drift");
+    expect(lastAssessment(h).engine).toBeUndefined();
+  });
+
+  it("부합 판정은 맥락이 있어도 LLM을 호출하지 않는다", async () => {
     let called = false;
     const h = makeHarness({
       storageData: settingsWithKey,
@@ -412,12 +464,12 @@ describe("경계 케이스 LLM 판정 보강 (FR-010)", () => {
     });
     await h.manager.init();
     await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
-    // 완전 무관 영상 → drift — LLM 미호출
+    // 부합(골 토큰 전체 일치 + 검색 직후 +10 → 60점) — 맥락 신호가 있어도 LLM 미호출
     await h.manager.handleMessage(
-      { type: "video-changed", signal: { videoId: "cat", title: "고양이 컴파일", channel: "냥TV", tags: ["고양이"] } },
+      { type: "video-changed", signal: { videoId: "on1", title: "리액트 튜토리얼 강의", channel: "code factory", tags: [] } },
       h.reply,
     );
     expect(called).toBe(false);
-    expect(lastAssessment(h).band).toBe("drift");
+    expect(lastAssessment(h).band).toBe("on-goal");
   });
 });
