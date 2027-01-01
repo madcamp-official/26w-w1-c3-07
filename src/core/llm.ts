@@ -43,7 +43,7 @@ export const LLM_PROVIDERS: readonly ProviderInfo[] = [
     label: "Gemini",
     keyUrl: "https://aistudio.google.com/apikey",
     free: true,
-    freeNote: "무료 티어는 하루 소수 회 수준으로 빠듯해요",
+    freeNote: "무료 티어 (하루 소수 회)",
     models: [
       { id: "gemini-3.5-flash-lite", label: "3.5 Flash-Lite (기본·빠름)" },
       { id: "gemini-3.8-flash", label: "3.8 Flash (최신)" },
@@ -56,7 +56,7 @@ export const LLM_PROVIDERS: readonly ProviderInfo[] = [
     label: "OpenRouter",
     keyUrl: "https://openrouter.ai/keys",
     free: true,
-    freeNote: "무료 모델 하루 약 50회 · 목록은 수시로 변동해요",
+    freeNote: "무료 모델 (하루 약 50회)",
     models: [
       { id: "openrouter/free", label: "자동 무료 라우팅 (기본)", note: "요청마다 가용 무료 모델로 연결" },
       { id: "z-ai/glm-5.3", label: "GLM 5.3 (무료·추론)" },

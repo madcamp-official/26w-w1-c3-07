@@ -473,3 +473,86 @@ describe("경계 케이스 LLM 판정 보강 (FR-010)", () => {
     expect(lastAssessment(h).band).toBe("on-goal");
   });
 });
+
+describe("목적 복원 TTL (FR-002 v0.1.3 — 새로고침·재방문 시 이전 목적 유지)", () => {
+  /** 목적 "리액트 튜토리얼"과 토큰이 전부 일치하는 부합 영상 */
+  const onGoalVideo = { videoId: "og1", title: "리액트 튜토리얼 강의", channel: "code factory", tags: [] };
+
+  it("세션 종료 → 목적이 종료+1시간 스탬프로 보존된다", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 5000 }, h.reply);
+    await h.manager.endSession("user");
+
+    // 메모리·스토리지 모두 스탬프 사본으로 보존 (phase는 idle — 위젯 숨김)
+    const persisted = await h.store.getGoal();
+    expect(persisted).toEqual(h.manager.getState().goal);
+    expect(persisted?.text).toBe("리액트 튜토리얼");
+    expect(persisted?.expiresAt).toBe(T0 + 60 * 60 * 1000); // 종료 시각(T0) + TTL
+  });
+
+  it("TTL 안 재방문 → 목적 그대로 복원(스탬프 제거) — 새로고침 시나리오", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 5000 }, h.reply);
+    await h.manager.endSession("user"); // 새로고침(pagehide → session-end)
+    h.advance(10 * 60 * 1000); // 10분 뒤 재방문
+
+    // 재방문 첫 활동 — video-changed → 새 세션이 복원 목적을 채택한다
+    // (재방문 시점에 검색이 최근였다는 action 신호도 함께 — +10 보정으로 부합 판정)
+    await h.manager.handleMessage(
+      { type: "video-changed", signal: onGoalVideo, action: { recommendChain: 0, autoplay: false, freshSearch: true } },
+      h.reply,
+    );
+    const state = h.manager.getState();
+    expect(state.phase).toBe("active");
+    expect(state.goal).toEqual({ text: "리액트 튜토리얼", source: "auto-search-llm", createdAt: T0 });
+    // 채택된 목적에는 만료 스탬프가 없다 — 다음 종료 때 새 TTL이 찍힌다
+    expect((await h.store.getGoal())?.expiresAt).toBeUndefined();
+    // 복원된 목적으로 판정이 동작한다 (부합)
+    expect(h.replies.at(-1)).toMatchObject({ type: "drift-assessment-result", assessment: { band: "on-goal" } });
+  });
+
+  it("TTL 경과 후 재방문 → 목적 미복원(새 검색 필요)", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 5000 }, h.reply);
+    await h.manager.endSession("user");
+    h.advance(61 * 60 * 1000); // 1시간 1분 뒤
+
+    await h.manager.handleMessage({ type: "video-changed", signal: onGoalVideo }, h.reply);
+    expect(h.manager.getState().phase).toBe("no-goal"); // 목적 없음 — 세션은 시작
+    expect(await h.store.getGoal()).toBeNull();
+    // 목적이 없으므로 판정 응답도 없다
+    expect(h.replies.at(-1)).not.toMatchObject({ type: "drift-assessment-result" });
+  });
+
+  it("30분 무활동 종료(역산) 후 1시간 안 복귀 → 복원된다", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 5000 }, h.reply);
+    h.advance(35 * 60 * 1000); // 35분 무활동 후 복귀
+    await h.manager.handleMessage({ type: "video-changed", signal: onGoalVideo }, h.reply);
+    // 역산 종료(lastActivity 기준) → 스탬프 = 마지막 활동+1h = 지금+25분 → 복원
+    expect(h.manager.getState().phase).toBe("active");
+    expect(h.manager.getState().goal?.text).toBe("리액트 튜토리얼");
+  });
+
+  it("SW 재시작(init) 시 만료된 목적은 지워진다", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 5000 }, h.reply);
+    await h.manager.endSession("user");
+    h.advance(61 * 60 * 1000);
+
+    const revived = new SessionManager(h.store, () => {}, { now: () => T0 + 61 * 60 * 1000 + 5000 });
+    await revived.init();
+    expect(revived.getState().goal).toBeNull();
+    expect(await h.store.getGoal()).toBeNull();
+  });
+});

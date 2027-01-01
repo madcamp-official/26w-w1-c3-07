@@ -103,7 +103,14 @@ function parseGoal(raw: unknown): Goal | null {
   const o = raw as Record<string, unknown>;
   if (typeof o.text !== "string" || o.text === "") return null;
   if (!isGoalSource(o.source) || typeof o.createdAt !== "number") return null;
-  return { text: o.text, source: o.source, createdAt: o.createdAt };
+  return {
+    text: o.text,
+    source: o.source,
+    createdAt: o.createdAt,
+    ...(typeof o.expiresAt === "number" && Number.isFinite(o.expiresAt)
+      ? { expiresAt: o.expiresAt }
+      : {}),
+  };
 }
 
 function parseSessionLog(raw: unknown): SessionLog | null {

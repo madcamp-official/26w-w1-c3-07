@@ -322,7 +322,13 @@ describe("SessionManager — 시청 누적/세션 종료 (FR-005)", () => {
     const state = h.manager.getState();
     expect(state.phase).toBe("idle");
     expect(state.sessionId).toBeNull();
-    expect(await h.store.getGoal()).toBeNull();
+    // v0.1.3 — 종료 시 목적을 삭제하지 않고 종료+1시간 TTL 스탬프로 보존한다 (FR-002).
+    // phase는 idle(위젯 숨김)이고 state.goal은 스탬프 사본 — TTL 안 재방문 시 복원된다.
+    expect(state.goal?.text).toBe("리액트 튜토리얼");
+    expect(state.goal?.expiresAt).toBeDefined();
+    const persisted = await h.store.getGoal();
+    expect(persisted).toEqual(state.goal);
+    expect(persisted?.expiresAt).toBeGreaterThan(Date.now());
   });
 
   it("30분 무활동 → 다음 활동 시점에 이전 세션 역산 종료 + 신규 세션 시작", async () => {

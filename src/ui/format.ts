@@ -138,7 +138,11 @@ export function todayBandsOf(daily: DailyBands[], now = Date.now()): DailyBands 
 
 /**
  * 세션 게이지의 3색 분배 — RuntimeState는 부합 시간만 알므로,
- * 나머지 구간은 오늘의 경계:이탈 비율로 추정해 그린다 (표시 전용).
+ * 나머지(미판정) 구간은 오늘의 경계:이탈 비율로 추정해 그린다 (표시 전용).
+ *
+ * v0.1.3 — 오늘 판정된 경계·이탈이 없으면 미판정 구간을 색으로 추정하지 않는다:
+ * 근거 없는 주황/빨강(구 폴백 60:40) 대신 판정된 부합 시간만 그린다(합계 0이면 회색 바).
+ * 목적 직후·판정 대기 구간이 무색(무근거 색)으로 표시되던 혼란을 없앤다.
  */
 export function estimateSessionBands(
   watchMs: number,
@@ -148,7 +152,10 @@ export function estimateSessionBands(
   const rest = Math.max(0, watchMs - onGoalMs);
   const b = Math.max(0, today?.borderlineMs ?? 0);
   const d = Math.max(0, today?.driftMs ?? 0);
-  const bRatio = b + d > 0 ? b / (b + d) : 0.6;
+  if (b + d <= 0) {
+    return { onGoalMs: onGoalMs, borderlineMs: 0, driftMs: 0 };
+  }
+  const bRatio = b / (b + d);
   return { onGoalMs: onGoalMs, borderlineMs: rest * bRatio, driftMs: rest * (1 - bRatio) };
 }
 

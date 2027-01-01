@@ -19,7 +19,15 @@ export interface Goal {
   source: GoalSource;
   /** 설정 시각 (epoch ms) */
   createdAt: number;
+  /**
+   * 복원 만료 시각 (epoch ms) — 세션 종료 시 종료+GOAL_TTL_MS로 찍힌다 (FR-002).
+   * 활성 목적에는 없다. TTL 안에 재방문(새로고침·탭 재오픈)하면 목적을 그대로 복원한다.
+   */
+  expiresAt?: number;
 }
+
+/** 목적 복원 TTL — 세션 종료 후 이 시간 안에 돌아오면 목적을 유지한다 (FR-002) */
+export const GOAL_TTL_MS = 60 * 60 * 1000;
 
 // ---------- 세션 (FR-005) ----------
 

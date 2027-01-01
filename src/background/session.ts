@@ -14,7 +14,7 @@
  * 서비스 워커 재시작 복구: init()에서 endedAt === null인 로그를 찾아
  * 최근(무활동 창 이내) 세션 1개는 이어서 인수하고, 나머지는 무활동 상한으로 종료 처리한다.
  */
-import { DEFAULT_SETTINGS, L3_OVERRIDE_DELAY_SEC, SESSION_INACTIVITY_MS } from "../core/types";
+import { DEFAULT_SETTINGS, GOAL_TTL_MS, L3_OVERRIDE_DELAY_SEC, SESSION_INACTIVITY_MS } from "../core/types";
 import type {
   BackgroundMessage,
   ContentMessage,
@@ -78,6 +78,11 @@ export function isSignalReliable(signal: VideoSignal | null): signal is VideoSig
   if (signal === null) return false;
   if (signal.title === "" || signal.channel === "") return false;
   return !TAB_TITLE_FALLBACK.test(signal.title);
+}
+
+/** 목적이 지금 시점에 복원 가능한가 — 스탬프가 없으면(활성 목적) 항상 참 (FR-002 TTL) */
+export function isGoalRestorable(goal: Goal, now: number): boolean {
+  return goal.expiresAt === undefined || goal.expiresAt > now;
 }
 
 const WARNING_OUTCOMES: Record<WarningResponse, DriftEvent["outcome"]> = {
@@ -215,6 +220,11 @@ export class SessionManager {
   private async doInit(): Promise<void> {
     this.settings = await this.store.loadSettings();
     this.goal = await this.store.getGoal();
+    // FR-002(v0.1.3) — TTL 만료된 목적은 복원하지 않고 지운다 (새로고침·재방문 복원의 반대 급부)
+    if (this.goal !== null && !isGoalRestorable(this.goal, this.now())) {
+      this.goal = null;
+      await this.store.setGoal(null);
+    }
     this.pausedUntil = await this.store.getPausedUntil();
     this.dailyBands = await this.store.getDailyBands();
 
@@ -356,6 +366,20 @@ export class SessionManager {
   }
 
   private async openSession(startedAt: number): Promise<void> {
+    // FR-002(v0.1.3) — TTL이 지난 복원 목적은 채택하지 않고 버린다.
+    // 살아 있는 복원 목적을 채택하면 만료 스탬프를 지운다(활성 목적에는 만료가 없다 —
+    // 다음 종료 때 종료 시점 기준 새 TTL이 찍힌다).
+    if (this.goal !== null && this.goal.expiresAt !== undefined) {
+      if (isGoalRestorable(this.goal, startedAt)) {
+        const { expiresAt: _stamp, ...active } = this.goal;
+        void _stamp;
+        this.goal = active;
+        await this.store.setGoal(this.goal);
+      } else {
+        this.goal = null;
+        await this.store.setGoal(null);
+      }
+    }
     this.session = {
       sessionId: this.newId(),
       startedAt,
@@ -392,9 +416,14 @@ export class SessionManager {
     this.channelExemptUntil.clear();
     await this.store.updateSessionLog(this.snapshotLog(session, endedAt));
     await this.flushDailyBands();
-    // 세션이 끝나면 목적도 초기화 — 다음 세션은 검색/수동 입력으로 새로 설정한다
-    this.goal = null;
-    await this.store.setGoal(null);
+    // FR-002(v0.1.3) — 세션이 끝나도 목적을 지우지 않고 종료+GOAL_TTL_MS의 복원 만료 시각을
+    // 찍어 보존한다(메모리·스토리지 동일 사본 — phase는 idle이라 위젯은 숨겨진다).
+    // TTL 안에 재방문(새로고침·탭 재오픈)하면 openSession이 목적을 그대로 복원하고,
+    // 만료됐으면 버린다. SW 재시작은 doInit이 같은 판정을 한다.
+    if (this.goal !== null) {
+      this.goal = { ...this.goal, expiresAt: endedAt + GOAL_TTL_MS };
+    }
+    await this.store.setGoal(this.goal);
     this.broadcast({ type: "state-changed", state: this.buildState() });
   }
 

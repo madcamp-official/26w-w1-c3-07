@@ -111,21 +111,21 @@ function LlmStep({
             role="radio"
             aria-checked={provider === p.id}
             onClick={() => selectProvider(p.id)}
-            className={`rounded-xl border p-2.5 text-left transition-colors duration-150 ${
+            className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition-colors duration-150 ${
               provider === p.id
                 ? "border-goal bg-goal/10"
                 : "border-line bg-black/[.03] hover:border-goal/50"
             }`}
           >
-            <span className="flex items-center gap-1 text-[13px] font-semibold text-ink">
+            <span className="flex items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-ink">
               {p.label}
               {p.free && (
-                <span className="rounded-full bg-ongoal/15 px-1.5 py-0.5 text-[10px] font-bold text-ongoal-deep">
+                <span className="shrink-0 rounded-full bg-ongoal/15 px-1.5 py-0.5 text-[10px] font-bold text-ongoal-deep">
                   무료 모델
                 </span>
               )}
             </span>
-            <span className="mt-0.5 block text-[11px] leading-snug text-ink-soft">
+            <span className="block text-[11px] leading-snug text-ink-soft">
               {p.free ? p.freeNote : "유료 크레딧 사용"}
             </span>
           </button>
