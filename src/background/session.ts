@@ -282,6 +282,32 @@ export class SessionManager {
     await this.closeSession(endedAt);
   }
 
+  /**
+   * 통계 초기화 (FR-005) — 저장 로그·이탈 이벤트·일간 집계는 storage.clearLogs()가 지운다.
+   * 여기서는 메모리 상태를 맞춘다: 일간 3색 누적 비우기(재플러시 방지) + 진행 세션 통계 0.
+   * 세션 자체·목적·설정·채널 면제·L1 냉각은 유지 — 위젯·동작의 연속성을 해치지 않는다.
+   * 진행 세션의 저장 로그도 삭제되므로 이후 flush 시 같은 sessionId로 다시 기록된다.
+   */
+  async resetStats(): Promise<void> {
+    this.dailyBands = [];
+    this.lastDailyPersistAt = 0;
+    this.lastBand = null;
+    this.drift = null;
+    if (this.session !== null) {
+      this.session = {
+        ...this.session,
+        watchMs: 0,
+        onGoalMs: 0,
+        driftCount: 0,
+        returnedCount: 0,
+        maxDriftMs: 0,
+      };
+      // 이미 삭제된 진행 로그와 달라진 카운터를 다음 flush에서 올바르게 다시 쓰게 한다
+      this.lastSessionLogPersistAt = 0;
+    }
+    this.broadcast({ type: "state-changed", state: this.buildState() });
+  }
+
   getState(): RuntimeState {
     return this.buildState();
   }

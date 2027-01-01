@@ -162,6 +162,53 @@ describe("일간 3색 집계 (STORAGE_KEYS.dailyBands)", () => {
   });
 });
 
+describe("통계 초기화 (reset-stats — feedback-1 #3 픽스)", () => {
+  it("일간 집계·세션 통계가 전부 0이 되고, 이후 누적은 처음부터 다시 시작된다", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+
+    // 통계 누적: 일간 3색 + 세션 실시간 집계
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 60000 }, h.reply);
+    h.advance(6 * 1000);
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "drift", ms: 30000 }, h.reply);
+    expect((await h.store.getDailyBands())[0].onGoalMs).toBe(60000);
+    expect(h.manager.getState().stats.watchMs).toBe(90000);
+    const sessionId = h.manager.getState().sessionId;
+    expect(sessionId).not.toBeNull();
+
+    // 초기화: storage.clearLogs(로그·이탈·일간) + SessionManager.resetStats(메모리) — background reset-stats와 동일 순서
+    await h.store.clearLogs();
+    await h.manager.resetStats();
+
+    expect(await h.store.getDailyBands()).toHaveLength(0);
+    expect(await h.store.getSessionLogs()).toHaveLength(0);
+    const stats = h.manager.getState().stats;
+    expect(stats.watchMs).toBe(0);
+    expect(stats.onGoalMs).toBe(0);
+    expect(stats.driftCount).toBe(0);
+    // 목적·세션은 유지된다 — 위젯·동작 연속성
+    expect(h.manager.getState().phase).toBe("active");
+    expect(h.manager.getState().sessionId).toBe(sessionId);
+
+    // 초기화 직후 다시 시청 → 옛 값이 재플러시되지 않고 0부터 누적
+    h.advance(6 * 1000);
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "borderline", ms: 5000 }, h.reply);
+    const daily = await h.store.getDailyBands();
+    expect(daily).toHaveLength(1);
+    expect(daily[0].onGoalMs).toBe(0);
+    expect(daily[0].borderlineMs).toBe(5000);
+    expect(daily[0].driftMs).toBe(0);
+    expect(h.manager.getState().stats.watchMs).toBe(5000);
+
+    // 진행 세션 로그는 같은 sessionId로 다시 기록된다(체크리스트 12 불변)
+    const logs = await h.store.getSessionLogs();
+    expect(logs).toHaveLength(1);
+    expect(logs[0].sessionId).toBe(sessionId);
+    expect(logs[0].endedAt).toBeNull();
+  });
+});
+
 describe("SessionLog.lastActivityAt (역산 종료·복구 정확도)", () => {
   it("마지막 활동 시각을 기록하고 무활동 종료 시 endedAt로 역산한다", async () => {
     const h = makeHarness();

@@ -101,9 +101,11 @@ async function handlePageMessage(msg: PageMessage): Promise<unknown> {
       const settings = await manager.applySettings(msg.settings);
       return { type: "settings-changed", settings };
     }
-    case "reset-stats":
+    case "reset-stats": {
       await store.clearLogs();
+      await manager.resetStats();
       return { type: "state-changed", state: manager.getState() };
+    }
     case "export-csv": {
       const [sessions, driftEvents] = await Promise.all([
         store.getSessionLogs(),
