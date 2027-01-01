@@ -252,7 +252,7 @@ erDiagram
 ## 배포 결과물
 
 - **서비스 URL:** GitHub Releases — zip 사이드로드 배포 (v0.1.2)
-- **시연 영상:** v0.1.2 데모 — `demo/demo-raw-v0.1.2.mp4`(97초) / 자막본 `demo/demo-captioned-v0.1.2.mp4` (릴리스 첨부)
+- **시연 영상:** v0.1.3 — 메인 `demo/demo-raw-v0.1.3.mp4`(123초, 엄격·L3) + 쇼츠 `demo/demo-shorts-raw-v0.1.3.mp4`(54초) / 각 자막본 첨부 (릴리스 v0.1.3)
 
 ### 실행 방법
 
