@@ -95,36 +95,60 @@ describe("RealDataSource — state-changed pausedUntil 커밋 (F-3)", () => {
   });
 });
 
-describe("RealDataSource — testGeminiKey 사유 구분 전달 (F-8)", () => {
+describe("RealDataSource — testLlmConnection (F-8·FR-008 background 경유 ping)", () => {
+  /** llm-ping을 처리하는 chrome.runtime.sendMessage 스텁 — 배경 경유 검증 */
+  function stubEnvWithPing(
+    handler: (msg: { type: "llm-ping"; provider: string; apiKey: string; model?: string }) => unknown,
+  ) {
+    const env = stubEnv();
+    const chromeStub = (globalThis as unknown as { chrome: unknown }).chrome as {
+      runtime: { sendMessage: (msg: unknown, cb?: (r: unknown) => void) => void };
+    };
+    const original = chromeStub.runtime.sendMessage;
+    chromeStub.runtime.sendMessage = (msg: unknown, cb?: (r: unknown) => void) => {
+      const typed = msg as { type?: unknown };
+      if (typed !== null && typeof typed === "object" && typed.type === "llm-ping") {
+        const response = handler(msg as never);
+        cb?.(response);
+        return;
+      }
+      return original(msg, cb);
+    };
+    return env;
+  }
+
   it("빈 키 → 발급 안내 문구 유지", async () => {
     stubEnv();
     const ds = createRealDataSource();
-    const result = await ds.testGeminiKey("   ");
+    const result = await ds.testLlmConnection("gemini", "   ");
     expect(result.ok).toBe(false);
     expect(result.message).toContain("비어 있어요");
   });
 
-  it("모델 404 → 키가 아닌 모델 문제 안내가 그대로 노출된다", async () => {
-    stubEnv();
-    vi.stubGlobal("fetch", (async () => ({ ok: false, status: 404 })) as unknown as typeof fetch);
+  it("모델 404 → 키가 아닌 모델 문제 안내가 background 응답 그대로 노출된다", async () => {
+    stubEnvWithPing(() => ({
+      ok: false,
+      provider: "gemini",
+      model: "gemini-3.5-flash-lite",
+      reason: "model",
+      message: "연결 실패 (HTTP 404) — 모델(gemini-3.5-flash-lite)을 Gemini에서 사용할 수 없어요.",
+    }));
     const ds = createRealDataSource();
-    const result = await ds.testGeminiKey("test-key");
+    const result = await ds.testLlmConnection("gemini", "test-key");
     expect(result.ok).toBe(false);
     expect(result.message).toContain("모델");
-    expect(result.message).toContain("404");
   });
 
   it("연결 성공 → 사용 모델명이 메시지에 표기된다", async () => {
-    stubEnv();
-    vi.stubGlobal(
-      "fetch",
-      (async () => ({
-        ok: true,
-        json: async () => ({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }),
-      })) as unknown as typeof fetch,
-    );
+    stubEnvWithPing(() => ({
+      ok: true,
+      provider: "gemini",
+      model: "gemini-3.5-flash-lite",
+      reason: "none",
+      message: "연결 성공 — Gemini gemini-3.5-flash-lite",
+    }));
     const ds = createRealDataSource();
-    const result = await ds.testGeminiKey("test-key");
+    const result = await ds.testLlmConnection("gemini", "test-key");
     expect(result.ok).toBe(true);
     expect(result.message).toContain("gemini-3.5-flash-lite");
   });

@@ -36,7 +36,7 @@ function silentSource(): TtokbaroDataSource {
     updateSettings: () => {},
     resetStats: () => {},
     exportCsv: () => {},
-    testGeminiKey: async () => ({ ok: true, message: "" }),
+    testLlmConnection: async () => ({ ok: true, message: "" }),
     showOnboardingAgain: () => {},
     completeOnboarding: () => {},
     respondWarning: () => {},
@@ -114,6 +114,60 @@ describe("createTtokbaroStore — 위젯 10분 숨김 저장 (F-6)", () => {
     expect(store.getState().widgetHiddenUntil).toBeGreaterThan(Date.now());
     expect(() => store.getState().showWidget()).not.toThrow();
     expect(store.getState().widgetHiddenUntil).toBe(0);
+  });
+});
+
+describe("createTtokbaroStore — 온보딩 스텝4 LLM 연결 (FR-009)", () => {
+  it("스텝은 4까지 진행할 수 있다", () => {
+    stubChrome();
+    const store = createTtokbaroStore(silentSource());
+    store.getState().startOnboarding();
+    expect(store.getState().onboardingStep).toBe(1);
+    store.getState().setOnboardingStep(2);
+    store.getState().setOnboardingStep(3);
+    store.getState().setOnboardingStep(4);
+    expect(store.getState().onboardingStep).toBe(4);
+  });
+
+  it("finishOnboarding(llm) — 엄격도와 함께 프로바이더·모델·키를 저장한다", () => {
+    stubChrome();
+    const calls: Array<{ strictness: string; llm: unknown }> = [];
+    const source = {
+      ...silentSource(),
+      completeOnboarding: (strictness: "basic" | "normal" | "strict", llm?: unknown) => {
+        calls.push({ strictness, llm });
+      },
+    };
+    const store = createTtokbaroStore(source);
+    store.getState().startOnboarding();
+    store.getState().setOnboardingStrictness("normal");
+    store.getState().setOnboardingStep(4);
+    store.getState().finishOnboarding({
+      provider: "openrouter",
+      apiKey: " or ",
+      model: "openrouter/free",
+    });
+    expect(store.getState().onboardingStep).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].strictness).toBe("normal");
+    expect(calls[0].llm).toEqual({ provider: "openrouter", apiKey: " or ", model: "openrouter/free" });
+  });
+
+  it("finishOnboarding(키 없음) — llm 없이 엄격도만 저장한다", () => {
+    stubChrome();
+    const calls: Array<{ strictness: string; llm: unknown }> = [];
+    const source = {
+      ...silentSource(),
+      completeOnboarding: (strictness: "basic" | "normal" | "strict", llm?: unknown) => {
+        calls.push({ strictness, llm });
+      },
+    };
+    const store = createTtokbaroStore(source);
+    store.getState().startOnboarding();
+    store.getState().setOnboardingStep(4);
+    store.getState().finishOnboarding();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].llm).toBeUndefined();
   });
 });
 

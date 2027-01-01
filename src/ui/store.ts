@@ -20,9 +20,11 @@ import {
   type DailyBands,
   type DriftEvent,
   type GoalSource,
+  type LlmProvider,
   type RuntimeState,
   type SessionLog,
   type Settings,
+  type SettingsPatch,
   type Strictness,
   type WarningLevel,
   type WarningPayload,
@@ -76,14 +78,18 @@ export interface TtokbaroDataSource {
   pause10min(): void;
   resume(): void;
   // --- 설정/데이터 ---
-  updateSettings(patch: Partial<Settings>): void;
+  updateSettings(patch: SettingsPatch): void;
   resetStats(): void;
   exportCsv(): void;
-  testGeminiKey(key: string): Promise<ConnectionTestResult>;
+  /** [연결 테스트] — background 경유 ping (콘텐츠 CORS 회피, FR-008) */
+  testLlmConnection(provider: LlmProvider, apiKey: string, model?: string): Promise<ConnectionTestResult>;
   /** 설정 "온보딩 다시 보기" — 실구현은 재표시 플래그를 해제 */
   showOnboardingAgain(): void;
-  /** 온보딩 완료 — 엄격도 저장 + 재표시 방지 플래그 */
-  completeOnboarding(strictness: Strictness): void;
+  /** 온보딩 완료 — 엄격도 저장 + 재표시 방지 플래그. llm이 있으면 프로바이더·모델·키도 저장한다 (FR-009) */
+  completeOnboarding(
+    strictness: Strictness,
+    llm?: { provider: LlmProvider; apiKey: string; model?: string },
+  ): void;
   // --- 경고 응답 (오버레이 → background) ---
   respondWarning(level: WarningLevel, response: WarningResponse): void;
 }
@@ -114,8 +120,8 @@ export interface TtokbaroStoreState {
   warning: ActiveWarning | null;
   /** S5-A 세션 종료 배너 */
   endBanner: SessionLog | null;
-  /** S1 온보딩 스텝 (0 = 닫힘) */
-  onboardingStep: 0 | 1 | 2 | 3;
+  /** S1 온보딩 스텝 (0 = 닫힘) — 스텝4는 LLM 연결(선택, FR-009) */
+  onboardingStep: 0 | 1 | 2 | 3 | 4;
   /** 온보딩 스텝3 임시 엄격도 */
   onboardingStrictness: Strictness;
   /** 편집 상태의 최근 목적 추천 칩 */
@@ -138,20 +144,21 @@ export interface TtokbaroStoreActions {
   markGoalHighlight(): void;
   // 온보딩
   startOnboarding(): void;
-  setOnboardingStep(step: 1 | 2 | 3): void;
+  setOnboardingStep(step: 1 | 2 | 3 | 4): void;
   setOnboardingStrictness(strictness: Strictness): void;
   /** ESC/건너뛰기 — 기본 모드로 저장하고 닫는다 (FR-007) */
   skipOnboarding(): void;
-  finishOnboarding(): void;
+  /** 스텝4의 LLM 연결 정보를 함께 저장하고 온보딩을 닫는다 (FR-009) */
+  finishOnboarding(llm?: { provider: LlmProvider; apiKey: string; model?: string }): void;
   // 데이터 소스 위임
   setGoal(text: string, source: GoalSource): void;
   endSessionNow(): void;
   pause10min(): void;
   resume(): void;
-  updateSettings(patch: Partial<Settings>): void;
+  updateSettings(patch: SettingsPatch): void;
   resetStats(): void;
   exportCsv(): void;
-  testGeminiKey(key: string): Promise<ConnectionTestResult>;
+  testLlmConnection(provider: LlmProvider, apiKey: string, model?: string): Promise<ConnectionTestResult>;
   showOnboardingAgain(): void;
   setPlayerRect(rect: PlayerRect | null): void;
 }
@@ -270,8 +277,8 @@ export function createTtokbaroStore(
         dataSource.completeOnboarding("basic");
         set({ onboardingStep: 0 });
       },
-      finishOnboarding: () => {
-        dataSource.completeOnboarding(get().onboardingStrictness);
+      finishOnboarding: (llm) => {
+        dataSource.completeOnboarding(get().onboardingStrictness, llm);
         set({ onboardingStep: 0, widgetMode: "pill" });
       },
 
@@ -291,7 +298,8 @@ export function createTtokbaroStore(
       updateSettings: (patch) => dataSource.updateSettings(patch),
       resetStats: () => dataSource.resetStats(),
       exportCsv: () => dataSource.exportCsv(),
-      testGeminiKey: (key) => dataSource.testGeminiKey(key),
+      testLlmConnection: (provider, apiKey, model) =>
+        dataSource.testLlmConnection(provider, apiKey, model),
       showOnboardingAgain: () => dataSource.showOnboardingAgain(),
       setPlayerRect: (rect) => set({ playerRect: rect }),
     };

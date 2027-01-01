@@ -18,16 +18,16 @@ import {
   type BackgroundMessage,
   type ContentMessage,
   type DriftAssessment,
+  type LlmProvider,
   type RuntimeState,
   type SessionLog,
-  type Settings,
+  type SettingsPatch,
   type Strictness,
   type WarningLevel,
   type WarningPayload,
   type WarningResponse,
 } from "../core/types";
 import { TtokbaroStore, createChromeStorage } from "../core/storage";
-import { pingGemini } from "../core/normalizer";
 import { CONTENT_PORT_NAME } from "../background/session";
 import { downloadCsv } from "./format";
 import {
@@ -397,7 +397,7 @@ export function createRealDataSource(): TtokbaroDataSource & RealDataSourceExtra
       void chrome.storage.local.set({ [STORAGE_KEYS.pausedUntil]: 0 }).catch(() => {});
     },
 
-    updateSettings(patch: Partial<Settings>) {
+    updateSettings(patch: SettingsPatch) {
       void sendRuntimeMessage({ type: "settings-update", settings: patch }).catch(() => {});
     },
 
@@ -417,14 +417,28 @@ export function createRealDataSource(): TtokbaroDataSource & RealDataSourceExtra
         .catch(() => {});
     },
 
-    async testGeminiKey(key): Promise<ConnectionTestResult> {
+    async testLlmConnection(provider, key, model): Promise<ConnectionTestResult> {
       const trimmed = key.trim();
       if (trimmed === "") {
         return { ok: false, message: "키가 비어 있어요. 발급 링크에서 만들어 주세요." };
       }
-      // F-8 — pingGemini가 예외를 삼키고 사유(모델/키/네트워크)를 구분한 메시지를 돌려준다
-      const result = await pingGemini(trimmed);
-      return { ok: result.ok, message: result.message };
+      // FR-008 — background 경유 ping(콘텐츠 스크립트 CORS 회피).
+      // background가 사유(모델/키/네트워크)를 구분한 메시지를 돌려준다(F-8 패턴 계승)
+      try {
+        const response = await sendRuntimeMessage({
+          type: "llm-ping",
+          provider,
+          apiKey: trimmed,
+          ...(model !== undefined && model !== "" ? { model } : {}),
+        });
+        const result = response as { ok?: unknown; message?: unknown } | null;
+        if (result !== null && typeof result.ok === "boolean" && typeof result.message === "string") {
+          return { ok: result.ok, message: result.message };
+        }
+        return { ok: false, message: "연결 테스트에 실패했어요 — 잠시 후 다시 시도해 주세요." };
+      } catch {
+        return { ok: false, message: "연결 테스트에 실패했어요 — 네트워크 상태를 확인해 주세요." };
+      }
     },
 
     showOnboardingAgain() {
@@ -432,11 +446,21 @@ export function createRealDataSource(): TtokbaroDataSource & RealDataSourceExtra
       void chrome.storage.local.remove(STORAGE_KEYS.onboarded).catch(() => {});
     },
 
-    completeOnboarding(strictness: Strictness) {
+    completeOnboarding(strictness: Strictness, llm?: { provider: LlmProvider; apiKey: string; model?: string }) {
       void chrome.storage.local.set({ [STORAGE_KEYS.onboarded]: true }).catch(() => {});
       void sendRuntimeMessage({
         type: "settings-update",
-        settings: { strictness, ...strictnessToLevels(strictness) },
+        settings: {
+          strictness,
+          ...strictnessToLevels(strictness),
+          ...(llm !== undefined
+            ? {
+                llmProvider: llm.provider,
+                llmModel: llm.model ?? "",
+                apiKeys: { [llm.provider]: llm.apiKey.trim() },
+              }
+            : {}),
+        },
       }).catch(() => {});
     },
 

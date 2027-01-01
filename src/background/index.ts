@@ -8,6 +8,7 @@
  */
 import { sessionsToCsv } from "../core/csv";
 import { createChromeStorage, TtokbaroStore } from "../core/storage";
+import { pingLlm, resolveModel } from "../core/llm";
 import type { BackgroundMessage, PageMessage } from "../core/types";
 import { STORAGE_KEYS } from "../core/types";
 import { asContentMessage, CONTENT_PORT_NAME, SessionManager } from "./session";
@@ -80,7 +81,8 @@ function asPageMessage(raw: unknown): PageMessage | null {
     type !== "pause-10min" &&
     type !== "settings-update" &&
     type !== "reset-stats" &&
-    type !== "export-csv"
+    type !== "export-csv" &&
+    type !== "llm-ping"
   ) {
     return null;
   }
@@ -105,6 +107,15 @@ async function handlePageMessage(msg: PageMessage): Promise<unknown> {
       await store.clearLogs();
       await manager.resetStats();
       return { type: "state-changed", state: manager.getState() };
+    }
+    case "llm-ping": {
+      // FR-008 — 콘텐츠 스크립트(온보딩)의 CORS 제약 때문에 background에서 대신 호출한다.
+      // 서비스 워커는 host_permissions로 네 프로바이더에 직접 fetch할 수 있다.
+      const model =
+        typeof msg.model === "string" && msg.model.trim() !== ""
+          ? msg.model.trim()
+          : resolveModel(msg.provider, "");
+      return pingLlm({ provider: msg.provider, model, apiKey: msg.apiKey.trim() });
     }
     case "export-csv": {
       const [sessions, driftEvents] = await Promise.all([

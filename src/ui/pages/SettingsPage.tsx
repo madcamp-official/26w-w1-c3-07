@@ -4,6 +4,8 @@
  */
 import { useState } from "react";
 import { useStore } from "zustand";
+import { LLM_PROVIDERS, providerInfo, resolveModel } from "../../core/llm";
+import type { LlmProvider } from "../../core/types";
 import {
   CheckRow,
   ChipInput,
@@ -170,18 +172,24 @@ function DataTab({ store }: { store: TtokbaroStore }) {
   const update = useStore(store, (s) => s.updateSettings);
   const exportCsv = useStore(store, (s) => s.exportCsv);
   const resetStats = useStore(store, (s) => s.resetStats);
-  const testGeminiKey = useStore(store, (s) => s.testGeminiKey);
+  const testLlmConnection = useStore(store, (s) => s.testLlmConnection);
   const showOnboardingAgain = useStore(store, (s) => s.showOnboardingAgain);
 
   const [confirmReset, setConfirmReset] = useState(false);
-  const [keyDraft, setKeyDraft] = useState(settings.geminiApiKey);
+  /** 프로바이더별 키 임시값 — 저장 라운드트립 동안 입력이 튀지 않게 로컬 우선 */
+  const [keyDrafts, setKeyDrafts] = useState<Partial<Record<LlmProvider, string>>>({});
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
+
+  const provider = settings.llmProvider;
+  const info = providerInfo(provider);
+  const model = resolveModel(provider, settings.llmModel);
+  const keyDraft = keyDrafts[provider] ?? settings.apiKeys[provider];
 
   const runTest = async () => {
     setTesting(true);
     setTestResult(null);
-    const result = await testGeminiKey(keyDraft);
+    const result = await testLlmConnection(provider, keyDraft, model);
     setTestResult(result);
     setTesting(false);
   };
@@ -206,47 +214,106 @@ function DataTab({ store }: { store: TtokbaroStore }) {
       </SectionCard>
 
       <SectionCard
-        title="LLM 연동 (Gemini)"
+        title="LLM 연동"
         description="키워드 비교를 넘어 의미 수준에서 목적–영상 관련도와 검색어 목적 정제를 판단해요"
       >
-        <div className="flex gap-1.5">
-          <input
-            type="password"
-            value={keyDraft}
-            placeholder="API 키 입력 (로컬에만 저장 · 마스킹 표시)"
-            aria-label="Gemini API 키"
-            onChange={(e) => {
-              setKeyDraft(e.target.value);
-              update({ geminiApiKey: e.target.value });
-            }}
-            className={inputBase}
-          />
-          <button type="button" className={`${btnPrimary} shrink-0`} disabled={testing} onClick={() => void runTest()}>
-            {testing ? "확인 중…" : "연결 테스트"}
-          </button>
-        </div>
-        {testResult && (
-          <p
-            role="status"
-            className={`mt-2 text-[12px] font-semibold ${testResult.ok ? "text-ongoal-deep" : "text-drift-deep"}`}
-          >
-            {testResult.ok ? "✓ " : "✕ "}
-            {testResult.message}
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block">
+              <span className="mb-1 block text-[12px] font-semibold text-ink-soft">프로바이더</span>
+              <select
+                aria-label="LLM 프로바이더"
+                value={provider}
+                onChange={(e) => {
+                  setTestResult(null);
+                  update({ llmProvider: e.target.value as LlmProvider });
+                }}
+                className={selectBase}
+              >
+                {LLM_PROVIDERS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                    {p.free ? " · 무료 모델" : " · 유료"}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-[12px] font-semibold text-ink-soft">모델</span>
+              <select
+                aria-label="LLM 모델"
+                value={model}
+                onChange={(e) => {
+                  setTestResult(null);
+                  update({ llmModel: e.target.value });
+                }}
+                className={selectBase}
+              >
+                {info.models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="flex gap-1.5">
+            <input
+              type="password"
+              value={keyDraft}
+              placeholder={`${info.label} API 키 입력 (로컬에만 저장)`}
+              aria-label={`${info.label} API 키`}
+              onChange={(e) => {
+                setKeyDrafts((prev) => ({ ...prev, [provider]: e.target.value }));
+                update({ apiKeys: { [provider]: e.target.value } });
+              }}
+              className={inputBase}
+            />
+            <button
+              type="button"
+              className={`${btnPrimary} shrink-0`}
+              disabled={testing}
+              onClick={() => void runTest()}
+            >
+              {testing ? "확인 중…" : "연결 테스트"}
+            </button>
+          </div>
+          {testResult && (
+            <p
+              role="status"
+              className={`text-[12px] font-semibold ${testResult.ok ? "text-ongoal-deep" : "text-drift-deep"}`}
+            >
+              {testResult.ok ? "✓ " : "✕ "}
+              {testResult.message}
+            </p>
+          )}
+          <p className="text-[12px] leading-relaxed text-ink-soft">
+            {info.free
+              ? info.freeNote
+              : "유료 크레딧이 사용돼요 — 경계 판정에만 최소로 호출해요."}{" "}
+            키 발급:{" "}
+            <a
+              href={info.keyUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="font-semibold text-action-deep underline underline-offset-2"
+            >
+              {info.label} 키 만들기
+            </a>
           </p>
-        )}
-        <p className="mt-2.5 text-[12px] leading-relaxed text-ink-soft">
-          요청은 내 Google 계정으로 직접 전송되며 똑바로 서버를 거치지 않아요. 미설정 시 키워드 엔진만
-          사용돼요. 무료 키는{" "}
-          <a
-            href="https://aistudio.google.com/apikey"
-            target="_blank"
-            rel="noreferrer"
-            className="font-semibold text-action-deep underline underline-offset-2"
-          >
-            Google AI Studio 발급 안내
-          </a>
-          에서 만들 수 있어요.
-        </p>
+          <div className="border-t border-line pt-3">
+            <Toggle
+              checked={settings.llmRelevance}
+              onChange={(v) => update({ llmRelevance: v })}
+              label="경계 판정 LLM 보강"
+              hint="애매한 영상(경계 점수)만 LLM이 의미로 다시 판단해요 — 하루 40회 상한·결과 캐시, 실패 시 키워드 판정 유지"
+            />
+          </div>
+          <p className="text-[12px] leading-relaxed text-ink-soft">
+            요청은 선택한 프로바이더로 내 계정 키로 직접 전송되며 똑바로 서버를 거치지 않아요. 미설정 시
+            키워드 엔진만 사용돼요.
+          </p>
+        </div>
       </SectionCard>
 
       <ConfirmDialog
