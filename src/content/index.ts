@@ -79,17 +79,34 @@ function parseSearchQuery(url: string): string | null {
 // ---------- 영상 신호 수집 (FR-003, 실패 시 폴백 — fail-open) ----------
 
 function readVideoTitle(): string {
-  const h1 = document.querySelector<HTMLElement>("h1.ytd-watch-metadata");
-  const fromH1 = h1?.textContent?.trim() ?? "";
-  if (fromH1 !== "") return fromH1.replace(/\s+/g, " ");
-  // 폴백: 탭 제목에서 " - YouTube" 접미사 제거
-  return document.title.replace(/\s*-\s*YouTube\s*$/, "").trim();
+  // 일반 watch: h1 → 쇼츠: 쇼츠 전용 제목 뷰 → 폴백: 탭 제목
+  const watchH1 = document.querySelector<HTMLElement>("h1.ytd-watch-metadata");
+  const fromWatch = watchH1?.textContent?.trim() ?? "";
+  if (fromWatch !== "") return fromWatch.replace(/\s+/g, " ");
+  // 쇼츠(v0.1.3) — 피드에 여러 인스턴스가 있을 수 있어 '보이는' 것을 취한다
+  const shortsTitles = document.querySelectorAll<HTMLElement>(
+    "yt-shorts-video-title-view-model h1",
+  );
+  for (const el of shortsTitles) {
+    const text = el.textContent?.trim() ?? "";
+    if (text !== "" && el.getBoundingClientRect().height > 0) return text.replace(/\s+/g, " ");
+  }
+  // 폴백: 탭 제목 — " - YouTube" 접미사와 "(N) " 알림 카운트 접두를 제거한다.
+  // (v0.1.3 오탐 픽스 — 접두가 남으면 검색 페이지 제목이 영상 제목으로 둔갑했다)
+  return document.title
+    .replace(/\s*-\s*YouTube\s*$/, "")
+    .replace(/^\(\d+\)\s*/, "")
+    .trim();
 }
 
 function readChannelName(): string {
   const el =
     document.querySelector<HTMLElement>("#channel-name") ??
-    document.querySelector<HTMLElement>("ytd-channel-name");
+    document.querySelector<HTMLElement>("ytd-channel-name") ??
+    // 쇼츠(v0.1.3) — 채널 바의 핸들 표시
+    document.querySelector<HTMLElement>(
+      "yt-reel-channel-bar-view-model .ytReelChannelBarViewModelChannelName",
+    );
   // F-7 — DOM 수집 단계에서 채널명 반복("코딩애플 코딩애플")을 정리한다
   return dedupeChannelName(el?.textContent ?? "");
 }
@@ -119,17 +136,34 @@ function readPlaylistTitle(): string {
   const el =
     document.querySelector<HTMLElement>("ytd-playlist-panel-renderer #playlist-title") ??
     document.querySelector<HTMLElement>("h1#playlist-title") ??
-    document.querySelector<HTMLElement>("ytd-playlist-header-renderer h1");
+    document.querySelector<HTMLElement>("ytd-playlist-header-renderer h1") ??
+    // 유튜브 신표기 큐 패널 후보 (매칭 실패는 fail-open — 판정에 영향 없음)
+    document.querySelector<HTMLElement>("yt-playlist-panel-view-model #playlist-title") ??
+    document.querySelector<HTMLElement>("ytd-playlist-panel-renderer h1");
   if (el === null) return "";
   // title 속성이 풀 네임을 갖는 경우가 많다 — 없으면 텍스트 내용으로
   const text = (el.getAttribute("title") ?? el.textContent ?? "").replace(/\s+/g, " ").trim();
   return text;
 }
 
-/** 제목까지 수집되지 않으면 null — 호출 측이 다음 폴링에서 재시도한다 */
-function collectVideoSignal(videoId: string): VideoSignal | null {
+/**
+ * 영상 신호 수집 (v0.1.3 — 스테일 제목 방어 강화).
+ * - h1/쇼츠 제목이 비어 있으면 null(재시도) — SPA 전환 중 이전 페이지 탭 제목이
+ *   document.title 폴백으로 채택되던 오탐 레이스("검색 직후 (N) 딥러닝" → 제목 5/5 일치)를 끊는다.
+ * - 제목이 직전 영상과 동일하면 스테일 가능성으로 재시도 — 재시도 소진 후 수용(동일 제목 영상 존재).
+ * - allowTitleFallback: 재시도 소진 후에만 document.title 폴백을 허용(셀렉터 붕괴 대비 F-5 경로).
+ */
+function collectVideoSignal(videoId: string, allowTitleFallback: boolean): VideoSignal | null {
+  const watchH1 = document.querySelector<HTMLElement>("h1.ytd-watch-metadata");
+  const shortsTitle = [...document.querySelectorAll<HTMLElement>("yt-shorts-video-title-view-model h1")]
+    .find((el) => el.textContent?.trim() !== "" && el.getBoundingClientRect().height > 0);
+  const hasPrimaryTitle = (watchH1?.textContent?.trim() ?? "") !== "" || shortsTitle !== undefined;
+  if (!hasPrimaryTitle && !allowTitleFallback) return null; // 전환 중 — 다음 폴링에서 재시도
+
   const title = readVideoTitle();
   if (title === "") return null;
+  if (title === lastEmittedTitle && !allowTitleFallback) return null; // 스테일 의심 — 재시도
+
   const playlist = readPlaylistTitle();
   return {
     videoId,
@@ -141,12 +175,26 @@ function collectVideoSignal(videoId: string): VideoSignal | null {
   };
 }
 
+/** 마지막으로 발송한 영상 신호의 제목 — 스테일 제목 판별용 */
+let lastEmittedTitle = "";
+
+/**
+ * 재생 중인 video 요소 (v0.1.3 — 쇼츠 지원).
+ * 쇼츠 페이지에서 #movie_player video는 스테일(0×0 일시정지)이고 실제 재생은
+ * #shorts-player 안에 있으므로, 후보 중 '재생 중 + 보이는' 것을 고른다.
+ */
 function activeVideoElement(): HTMLVideoElement | null {
-  return (
-    document.querySelector<HTMLVideoElement>("#movie_player video") ??
-    document.querySelector<HTMLVideoElement>("video.html5-main-video") ??
-    document.querySelector<HTMLVideoElement>("video")
-  );
+  const candidates = [
+    document.querySelector<HTMLVideoElement>("#shorts-player video"),
+    document.querySelector<HTMLVideoElement>("#movie_player video"),
+    document.querySelector<HTMLVideoElement>("video.html5-main-video"),
+    document.querySelector<HTMLVideoElement>("video"),
+  ].filter((v): v is HTMLVideoElement => v !== null);
+  for (const video of candidates) {
+    const rect = video.getBoundingClientRect();
+    if (!video.paused && !video.ended && rect.width > 1 && rect.height > 1) return video;
+  }
+  return candidates[0] ?? null;
 }
 
 // ---------- 부트 ----------
@@ -231,7 +279,9 @@ function detectVideoChange(): void {
     return;
   }
   if (videoId === currentVideoId) return;
-  const signal = collectVideoSignal(videoId);
+  // v0.1.3 — 타이틀 폴백은 재시도 소진 후에만 허용한다(스테일 제목 오판 방어).
+  // SIGNAL_RETRY_MAX(10초) 안에 h1이 렌더되지 않으면 document.title로 판정을 이어간다.
+  const signal = collectVideoSignal(videoId, signalRetryCount >= SIGNAL_RETRY_MAX);
   if (signal === null) {
     // DOM 렌더링 지연 — 다음 폴링에서 재시도 (한도 초과 시 이 내비게이션은 포기)
     signalRetryCount += 1;
@@ -244,6 +294,7 @@ function detectVideoChange(): void {
   signalRetryCount = 0;
   const wasOnWatch = currentVideoId !== null; // 이전 영상이 있었다 = 연속 시청 중 전환
   currentVideoId = videoId;
+  lastEmittedTitle = signal.title;
   emitVideoChanged(signal, wasOnWatch);
 }
 
@@ -276,7 +327,13 @@ function tickWatch(): void {
 }
 
 function updatePlayerRect(): void {
-  const player = document.getElementById("movie_player");
+  // v0.1.3 — 쇼츠에서는 #movie_player가 스테일(0×0)이므로 보이는 플레이어를 고른다
+  const candidates = [document.getElementById("shorts-player"), document.getElementById("movie_player")];
+  const player = candidates.find((el) => {
+    if (el === null) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 1 && r.height > 1;
+  }) ?? null;
   const state = store.getState();
   if (player === null) {
     if (state.playerRect !== null) state.setPlayerRect(null);

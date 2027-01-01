@@ -67,8 +67,11 @@ function startOfDay(ms: number): number {
   return d.getTime();
 }
 
-/** 탭 제목 폴백으로만 남은 제목 — 유튜브 SPA 전환 직후 문서 제목("(616) YouTube") 형태 (F-5) */
-const TAB_TITLE_FALLBACK = /^\(\d+\) YouTube$/;
+/**
+ * 탭 제목 폴백으로만 남은 제목 (F-5 + v0.1.3 확장) —
+ * "(616) YouTube" 형태와 "(N) …" 알림 카운트 접두 전반(스테일 탭 제목 오염)을 판정 보류한다.
+ */
+const TAB_TITLE_FALLBACK = /^(?:\(\d+\)\s*YouTube|\(\d+\)\s)/;
 
 /**
  * 영상 신호가 로그 기록에 충분한지 판정 (F-5).

@@ -22,6 +22,8 @@ export const LLM_RELEVANCE_TIMEOUT_MS = 4000;
 export const LLM_DAILY_BUDGET = 40;
 /** 판정 캐시 최대 항목 수 (FIFO) */
 export const LLM_VERDICT_CACHE_MAX = 300;
+/** 판정 캐시 항목 수명 — 오래된 판정(모델·DOM 변화)은 재판정한다 */
+export const LLM_VERDICT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** LLM band → 표시 점수 고정값 (FR-010 점수 매핑) */
 const BAND_SCORE: Record<VerdictBand, number> = { "on-goal": 75, borderline: 45, drift: 15 };
@@ -125,6 +127,8 @@ export class LlmRelevanceStore {
     if (typeof verdict !== "object" || verdict === null) return null;
     const v = verdict as Record<string, unknown>;
     if (v.band !== "on-goal" && v.band !== "borderline" && v.band !== "drift") return null;
+    // TTL 만료 판정은 무효 — 재판정 대상 (오탐이 캐시로 굳는 것을 막는다)
+    if (typeof v.at === "number" && this.now() - v.at > LLM_VERDICT_TTL_MS) return null;
     return {
       band: v.band,
       reason: typeof v.reason === "string" ? v.reason : "LLM 판정",

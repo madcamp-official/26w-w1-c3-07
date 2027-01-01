@@ -85,20 +85,32 @@ describe("캐시 키", () => {
 
 describe("LlmRelevanceStore (캐시·일일 예산)", () => {
   it("판정 저장·조회 — 손상값·미기록은 null", async () => {
+    const at = Date.now();
     const store = new LlmRelevanceStore(new InMemoryStorage());
     expect(await store.getVerdict("k")).toBeNull();
-    await store.putVerdict("k", { band: "drift", reason: "r", at: 1 });
-    expect(await store.getVerdict("k")).toEqual({ band: "drift", reason: "r", at: 1 });
+    await store.putVerdict("k", { band: "drift", reason: "r", at });
+    expect(await store.getVerdict("k")).toEqual({ band: "drift", reason: "r", at });
     const broken = new InMemoryStorage({
-      "ttokbaro:llm-verdicts": { k: { band: "nope", reason: "x", at: 1 } },
+      "ttokbaro:llm-verdicts": { k: { band: "nope", reason: "x", at } },
     });
     expect(await new LlmRelevanceStore(broken).getVerdict("k")).toBeNull();
   });
 
+  it("TTL 만료 판정은 무효 — 재판정 대상 (v0.1.3)", async () => {
+    const base = Date.now();
+    let now = base;
+    const store = new LlmRelevanceStore(new InMemoryStorage(), () => now);
+    await store.putVerdict("k", { band: "on-goal", reason: "r", at: base });
+    expect(await store.getVerdict("k")).not.toBeNull(); // 신선
+    now = base + 8 * 24 * 60 * 60 * 1000; // 8일 경과
+    expect(await store.getVerdict("k")).toBeNull(); // 만료
+  });
+
   it(`캐시는 최대 ${LLM_VERDICT_CACHE_MAX}건 — 초과분은 삽입 순(FIFO)으로 제거`, async () => {
     const store = new LlmRelevanceStore(new InMemoryStorage());
+    const at = Date.now();
     for (let i = 0; i < LLM_VERDICT_CACHE_MAX + 5; i += 1) {
-      await store.putVerdict(`k${i}`, { band: "drift", reason: String(i), at: i });
+      await store.putVerdict(`k${i}`, { band: "drift", reason: String(i), at: at + i });
     }
     expect(await store.getVerdict("k0")).toBeNull(); // 가장 오래된 항목 제거
     expect(await store.getVerdict("k4")).toBeNull();

@@ -4,7 +4,7 @@
  * - 플레이어 겹침 자동 축소 (playerRect prop + settings.widget.autoCollapse)
  * - x 버튼 10분 숨김, 일시정지 중 반투명 + [재개], 목적 갱신 하이라이트
  */
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type WheelEvent as ReactWheelEvent } from "react";
 import { useStore } from "zustand";
 import { BandStackBar } from "../components/Bars";
 import { LogoMark } from "../components/Owl";
@@ -167,6 +167,8 @@ export function GoalWidgetView(props: GoalWidgetViewProps) {
   const collapsedAtRect = useRef<PlayerRect | null>(null);
 
   // 플레이어 겹침 → pill 자동 축소, 벗어나면 복원 (설정 on일 때만)
+  // v0.1.3 — position(드래그 결과)도 의존성에 추가: 위젯을 플레이어 위로 드래그한 직후에도
+  // 겹침을 재판정한다 (쇼츠 QA F — rect 불변이라 재판정이 안 돼던 문제)
   useEffect(() => {
     if (!props.autoCollapse || !props.playerRect) return;
     const el = boxRef.current;
@@ -191,7 +193,7 @@ export function GoalWidgetView(props: GoalWidgetViewProps) {
       collapsedByPlayer.current = false;
       props.onExpand();
     }
-  }, [props.playerRect, props.mode, props.autoCollapse, props.onCollapse, props.onExpand]);
+  }, [props.playerRect, props.mode, props.autoCollapse, props.position, props.onCollapse, props.onExpand]);
 
   const draggable = props.mode !== "edit" && !props.paused;
   const beginDrag = (e: ReactPointerEvent) => {
@@ -316,13 +318,39 @@ export function GoalWidgetView(props: GoalWidgetViewProps) {
     );
   }
 
+  // v0.1.3 — 위젯 위 휠 이벤트는 유튜브로 전달한다(쇼츠 스와이프·페이지 스크롤 차단 방지).
+  // 순간적으로 위젯을 숨겨 하단 요소를 찾은 뒤 복제 휠을 디스패치한다.
+  const forwardWheel = (e: ReactWheelEvent): void => {
+    const native = e.nativeEvent;
+    const host = document.getElementById("ttokbaro-host");
+    if (host === null) return;
+    const prevDisplay = host.style.display;
+    host.style.display = "none";
+    const under = document.elementFromPoint(native.clientX, native.clientY);
+    host.style.display = prevDisplay;
+    if (under === null) return;
+    under.dispatchEvent(
+      new WheelEvent("wheel", {
+        deltaX: native.deltaX,
+        deltaY: native.deltaY,
+        clientX: native.clientX,
+        clientY: native.clientY,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  };
+
   return (
     <div
       ref={boxRef}
       className="pointer-events-none absolute"
       style={{ ...(pos !== null ? { left: pos.x, top: pos.y } : cornerStyle[props.corner]), zIndex: OVERLAY_Z.widget }}
     >
-      <div className={`pointer-events-auto ${dragging ? "" : "transition-[top,left,bottom,right] duration-200"}`}>
+      <div
+        className={`pointer-events-auto ${dragging ? "" : "transition-[top,left,bottom,right] duration-200"}`}
+        onWheel={forwardWheel}
+      >
         {body}
       </div>
     </div>

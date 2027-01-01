@@ -29,7 +29,24 @@ export interface MountedOverlays {
  * - 컨테이너: position:fixed inset:0, pointer-events:none — 카드만 클릭을 받는다
  * - z-index 규칙은 OverlayRoot.tsx의 OVERLAY_Z(온보딩 > L3 > L2 > 위젯 > 배너 > 토스트)
  */
+/**
+ * Tailwind v4의 shadow/ring 유틸은 @property 등록(초기값)에 의존하는데,
+ * Shadow DOM <style> 안의 @property는 Chrome이 무시한다(v0.1.3 QA — box-shadow 전멸).
+ * @property 블록만 light DOM(document.head)에 주입해 등록시키면 섀도우 트리에도 적용된다.
+ */
+function injectTailwindPropertyRegistrations(css: string): void {
+  const blocks = css.match(/@property[^{]+\{[^}]*\}/g) ?? [];
+  if (blocks.length === 0) return;
+  const id = "ttokbaro-tailwind-properties";
+  if (document.getElementById(id) !== null) return;
+  const style = document.createElement("style");
+  style.id = id;
+  style.textContent = blocks.join("\n");
+  document.head.appendChild(style);
+}
+
 export function mountOverlays(shadowRoot: ShadowRoot, store: TtokbaroStore): MountedOverlays {
+  injectTailwindPropertyRegistrations(overlayCss);
   const style = document.createElement("style");
   style.textContent = overlayCss;
   shadowRoot.appendChild(style);
