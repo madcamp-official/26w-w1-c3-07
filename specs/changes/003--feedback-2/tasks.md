@@ -8,3 +8,9 @@
 - [x] 문서: FR-001/002/005 보강, 체크리스트 17, specs/changes/003
 - [x] 게이트 통과(tsc·vitest·build) + v0.1.3 bump
 - [x] 시연영상 v3 (엄격·L3·목적 복원 포함)
+- [x] 쇼츠 지원 (shorts QA P0/P1): watch-tick·제목/채널 셀렉터·playerRect·휠 전달 — docs/testing/.shorts-qa-report.md
+- [x] SPA 전환 레이스 오탐 픽스 (라디오 재생목록 오탐 실증 재현 → 제목 폴백 지연·"(N)" 제거·판정 캐시 TTL)
+- [x] Shadow DOM @property 무시 → box-shadow 전멸 픽스 (light DOM 주입)
+- [x] LogoMark 부엉이 교체 + 확장 아이콘·action.default_icon
+- [x] [리포트 보기] Chrome 차단 픽스 (background open-options 위임)
+- [x] 위젯 그림자 토큰 강화
