@@ -80,6 +80,41 @@ describe("TtokbaroStore — settings", () => {
     expect(updated.strictness).toBe("strict");
     expect(updated.l1Enabled).toBe(DEFAULT_SETTINGS.l1Enabled);
   });
+
+  it("v0.1.1 레거시 geminiApiKey → apiKeys.gemini 마이그레이션 (FR-008)", async () => {
+    const store = new TtokbaroStore(
+      new InMemoryStorage({
+        [STORAGE_KEYS.settings]: {
+          strictness: "normal",
+          geminiApiKey: "AIza-legacy",
+          llmNormalize: false,
+        },
+      }),
+    );
+    const loaded = await store.loadSettings();
+    expect(loaded.apiKeys.gemini).toBe("AIza-legacy");
+    expect(loaded.llmProvider).toBe("gemini");
+    expect(loaded.llmNormalize).toBe(false);
+    expect((loaded as unknown as Record<string, unknown>).geminiApiKey).toBeUndefined();
+  });
+
+  it("apiKeys 부분 업데이트: 다른 프로바이더 키를 지우지 않는다 (FR-008)", async () => {
+    const store = new TtokbaroStore(new InMemoryStorage());
+    await store.updateSettings({ apiKeys: { openai: "sk-test" } });
+    const updated = await store.updateSettings({ llmProvider: "openai", apiKeys: { openrouter: "or" } });
+    expect(updated.apiKeys.openai).toBe("sk-test");
+    expect(updated.apiKeys.openrouter).toBe("or");
+    expect(updated.llmProvider).toBe("openai");
+  });
+
+  it("저장된 apiKeys.gemini가 명시적으로 비면 레거시 키로 덮지 않는다", async () => {
+    const store = new TtokbaroStore(
+      new InMemoryStorage({
+        [STORAGE_KEYS.settings]: { geminiApiKey: "AIza-legacy", apiKeys: { gemini: "" } },
+      }),
+    );
+    expect((await store.loadSettings()).apiKeys.gemini).toBe("");
+  });
 });
 
 describe("TtokbaroStore — goal", () => {

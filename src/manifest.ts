@@ -8,7 +8,12 @@ export default defineManifest({
   description:
     "유튜브에 들어온 이유를 잊지 않게 띄워주고, 목적에서 벗어나면 부엉이가 단계적으로 경고합니다.",
   permissions: ["storage"],
-  host_permissions: ["https://generativelanguage.googleapis.com/*"],
+  host_permissions: [
+    "https://generativelanguage.googleapis.com/*",
+    "https://openrouter.ai/*",
+    "https://api.openai.com/*",
+    "https://api.anthropic.com/*",
+  ],
   background: { service_worker: "src/background/index.ts", type: "module" },
   content_scripts: [
     {

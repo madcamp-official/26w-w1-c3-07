@@ -26,6 +26,7 @@ import type {
   TtokbaroDataSource,
   UiEvent,
 } from "./store";
+import type { LlmProvider } from "../core/types";
 
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * 1000;
@@ -441,7 +442,14 @@ export function createMockDataSource(): TtokbaroDataSource & { demo: MockDemoCon
     },
 
     updateSettings(patch) {
-      commit({ settings: { ...snapshot.settings, ...patch } });
+      commit({
+        settings: {
+          ...snapshot.settings,
+          ...patch,
+          widget: { ...snapshot.settings.widget, ...(patch.widget ?? {}) },
+          apiKeys: { ...snapshot.settings.apiKeys, ...(patch.apiKeys ?? {}) },
+        },
+      });
     },
 
     resetStats() {
@@ -495,7 +503,8 @@ export function createMockDataSource(): TtokbaroDataSource & { demo: MockDemoCon
       downloadCsv(`ttokbaro-logs-${stamp}.csv`, `\uFEFF${lines.join("\n")}`);
     },
 
-    testGeminiKey(key) {
+    testLlmConnection(provider: LlmProvider, key: string, _model?: string) {
+      void provider;
       return new Promise<ConnectionTestResult>((resolve) => {
         window.setTimeout(() => {
           if (!key.trim()) {
@@ -514,14 +523,33 @@ export function createMockDataSource(): TtokbaroDataSource & { demo: MockDemoCon
       emitUi({ type: "request-onboarding" });
     },
 
-    completeOnboarding(strictness: Strictness) {
+    completeOnboarding(
+      strictness: Strictness,
+      llm?: { provider: LlmProvider; apiKey: string; model?: string },
+    ) {
       const levels =
         strictness === "basic"
           ? { l1Enabled: true, l2Enabled: false, l3Enabled: false }
           : strictness === "normal"
             ? { l1Enabled: true, l2Enabled: true, l3Enabled: false }
             : { l1Enabled: true, l2Enabled: true, l3Enabled: true };
-      commit({ settings: { ...snapshot.settings, strictness, ...levels } });
+      commit({
+        settings: {
+          ...snapshot.settings,
+          strictness,
+          ...levels,
+          ...(llm !== undefined
+            ? {
+                llmProvider: llm.provider,
+                llmModel: llm.model ?? "",
+                apiKeys: {
+                  ...snapshot.settings.apiKeys,
+                  [llm.provider]: llm.apiKey.trim(),
+                },
+              }
+            : {}),
+        },
+      });
     },
 
     respondWarning(level, response) {

@@ -69,6 +69,8 @@ export interface VideoSignal {
   channel: string;
   /** 해시태그/태그 토큰 (# 제거) */
   tags: string[];
+  /** 재생목록(큐 패널) 제목 — 재생목록 시청 컨텍스트 (FR-011, 수집 실패 시 미첨부) */
+  playlist?: string;
 }
 
 /**
@@ -92,6 +94,8 @@ export interface DriftAssessment {
   /** 판정 근거 (디버그/리포트용) */
   reasons: string[];
   videoId: string;
+  /** 판정 엔진 — 경계 케이스의 LLM 보강 시 "llm" (FR-010, 기본 휴리스틱) */
+  engine?: "heuristic" | "llm";
 }
 
 // ---------- 경고 (FR-004) ----------
@@ -115,6 +119,23 @@ export type WarningResponse = "return-to-goal" | "keep-watching" | "change-goal"
 export type Strictness = "basic" | "normal" | "strict";
 export type WidgetCorner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
 
+/** 위젯 자유 위치 (FR-012) — viewport 좌표(px), null = 코너 기본 배치 */
+export interface WidgetPosition {
+  x: number;
+  y: number;
+}
+
+/** LLM 프로바이더 (FR-008) — core/llm.ts의 LLM_PROVIDERS가 카탈로그를 소유한다 */
+export type LlmProvider = "gemini" | "openrouter" | "openai" | "anthropic";
+
+/** 프로바이더별 API 키 (로컬 저장, 마스킹 표시) */
+export interface LlmApiKeys {
+  gemini: string;
+  openrouter: string;
+  openai: string;
+  anthropic: string;
+}
+
 export interface Settings {
   strictness: Strictness;
   /** 경고 단계별 on/off (기본: L1만) */
@@ -126,15 +147,23 @@ export interface Settings {
     size: "normal" | "small";
     /** 플레이어 겹침 시 자동 축소 */
     autoCollapse: boolean;
+    /** 사용자가 드래그해 저장한 자유 위치 — null이면 corner 배치 (FR-012) */
+    position?: WidgetPosition | null;
   };
   /** 검색어 → 목적 자동 설정 (FR-002 마스터 스위치) */
   autoGoalFromSearch: boolean;
   /** 검색어 LLM 정제 사용 (false면 원문 그대로) */
   llmNormalize: boolean;
+  /** 경계 케이스 LLM 이탈 판정 보강 (FR-010) */
+  llmRelevance: boolean;
+  /** LLM 프로바이더 (FR-008) */
+  llmProvider: LlmProvider;
+  /** 모델 ID ("" = 프로바이더 기본값, FR-008) */
+  llmModel: string;
+  /** 프로바이더별 API 키 (FR-008) */
+  apiKeys: LlmApiKeys;
   /** 경고 면제 채널 */
   allowedChannels: string[];
-  /** Gemini API 키 (로컬 저장, 마스킹 표시) */
-  geminiApiKey: string;
   /** L1 재표시 냉각 (ms, 기본 10분) */
   warningCooldownMs: number;
 }
@@ -144,12 +173,21 @@ export const DEFAULT_SETTINGS: Settings = {
   l1Enabled: true,
   l2Enabled: false,
   l3Enabled: false,
-  widget: { corner: "bottom-right", size: "normal", autoCollapse: true },
+  widget: { corner: "bottom-right", size: "normal", autoCollapse: true, position: null },
   autoGoalFromSearch: true,
   llmNormalize: true,
+  llmRelevance: true,
+  llmProvider: "gemini",
+  llmModel: "",
+  apiKeys: { gemini: "", openrouter: "", openai: "", anthropic: "" },
   allowedChannels: [],
-  geminiApiKey: "",
   warningCooldownMs: 10 * 60 * 1000,
+};
+
+/** 설정 부분 갱신 — 위젯·apiKeys는 중첩 필드 단위 부분 병합을 허용 (FR-008) */
+export type SettingsPatch = Partial<Omit<Settings, "widget" | "apiKeys">> & {
+  widget?: Partial<Settings["widget"]>;
+  apiKeys?: Partial<Settings["apiKeys"]>;
 };
 
 // ---------- 런타임 상태 (background가 관리, content/popup이 구독) ----------
@@ -214,9 +252,11 @@ export type PageMessage =
   | { type: "get-state" }
   | { type: "session-end" }
   | { type: "pause-10min" }
-  | { type: "settings-update"; settings: Partial<Settings> }
+  | { type: "settings-update"; settings: SettingsPatch }
   | { type: "reset-stats" }
-  | { type: "export-csv" };
+  | { type: "export-csv" }
+  /** [연결 테스트] — 콘텐츠(온보딩) 스크립트의 CORS 제약 회피 목적의 background 경유 ping (FR-008) */
+  | { type: "llm-ping"; provider: LlmProvider; apiKey: string; model?: string };
 
 // ---------- 저장소 키 (chrome.storage.local, "DB 스키마") ----------
 
@@ -237,6 +277,10 @@ export const STORAGE_KEYS = {
   dailyBands: "ttokbaro:daily-bands",
   /** 위젯 10분 숨김 해제 시각: epoch ms — 새로고침 후에도 유지 (F-6) */
   widgetHiddenUntil: "ttokbaro:widget-hidden-until",
+  /** LLM 의미 판정 결과 캐시: Record<string, LlmVerdict> — videoId+목적 해시 → 판정 (FR-010) */
+  llmVerdicts: "ttokbaro:llm-verdicts",
+  /** LLM 일일 사용량: { dayStart, count } — 일일 예산 산정 (FR-010) */
+  llmUsage: "ttokbaro:llm-usage",
   /** 유튜브 홈 검색 안내 pill 1회 닫음 플래그: boolean (U-17) */
   searchHintDismissed: "ttokbaro:search-hint-dismissed",
   /** 스키마 버전: number */

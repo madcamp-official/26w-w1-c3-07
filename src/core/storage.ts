@@ -15,6 +15,10 @@ import {
   LOG_RETENTION_MS,
   STORAGE_KEYS,
 } from "./types";
+import type { SettingsPatch } from "./types";
+
+/** 설정 부분 갱신 계약은 core/types.ts가 소유한다 (재수출) */
+export type { SettingsPatch };
 import type {
   DailyBands,
   DriftEvent,
@@ -142,21 +146,34 @@ function parseDriftEvent(raw: unknown): DriftEvent | null {
   };
 }
 
-/** settings 병합: 저장값 우선, 누락 필드는 기본값(위젯 중첩 객체 포함) */
+/** settings 병합: 저장값 우선, 누락 필드는 기본값(위젯·apiKeys 중첩 객체 포함).
+ *  v0.1.1 레거시 `geminiApiKey`는 `apiKeys.gemini`로 마이그레이션한다 (FR-008). */
 function mergeSettings(stored: unknown): Settings {
-  const raw = (typeof stored === "object" && stored !== null ? stored : {}) as Partial<Settings>;
-  const widget = (typeof raw.widget === "object" && raw.widget !== null ? raw.widget : {}) as Partial<Settings["widget"]>;
+  const raw = (typeof stored === "object" && stored !== null ? stored : {}) as Record<
+    string,
+    unknown
+  >;
+  const widget = (typeof raw.widget === "object" && raw.widget !== null ? raw.widget : {}) as Partial<
+    Settings["widget"]
+  >;
+  const apiKeys = (typeof raw.apiKeys === "object" && raw.apiKeys !== null ? raw.apiKeys : {}) as Partial<
+    Settings["apiKeys"]
+  >;
+  const legacyGeminiKey = typeof raw.geminiApiKey === "string" ? raw.geminiApiKey : "";
+  const { geminiApiKey: _legacy, ...rest } = raw as Partial<Settings> & Record<string, unknown>;
+  void _legacy;
   return {
     ...DEFAULT_SETTINGS,
-    ...raw,
+    ...rest,
     widget: { ...DEFAULT_SETTINGS.widget, ...widget },
+    apiKeys: {
+      gemini: apiKeys.gemini ?? (legacyGeminiKey !== "" ? legacyGeminiKey : ""),
+      openrouter: apiKeys.openrouter ?? "",
+      openai: apiKeys.openai ?? "",
+      anthropic: apiKeys.anthropic ?? "",
+    },
   };
 }
-
-/** 설정 부분 업데이트 — 위젯은 중첩 필드 단위 부분 병합을 허용 */
-export type SettingsPatch = Partial<Omit<Settings, "widget">> & {
-  widget?: Partial<Settings["widget"]>;
-};
 
 /** ts 기준 90일(LOG_RETENTION_MS) 이전 항목 제거 */
 function pruneByTime<T>(items: T[], timestampOf: (item: T) => number): T[] {
@@ -190,6 +207,7 @@ export class TtokbaroStore {
       ...current,
       ...patch,
       widget: { ...current.widget, ...(patch.widget ?? {}) },
+      apiKeys: { ...current.apiKeys, ...(patch.apiKeys ?? {}) },
     });
     await this.storage.set({ [STORAGE_KEYS.settings]: next });
     return next;
