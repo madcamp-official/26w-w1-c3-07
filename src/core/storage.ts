@@ -269,9 +269,13 @@ export class TtokbaroStore {
 
   // ---------- 통계 초기화 / 일시정지 / 일간 집계 ----------
 
-  /** reset-stats: 세션 로그 + 이탈 이벤트 삭제 (설정·목적은 유지) */
+  /** reset-stats: 세션 로그 + 이탈 이벤트 + 일간 3색 집계 삭제 (설정·목적은 유지) — FR-005 */
   async clearLogs(): Promise<void> {
-    await this.storage.remove([STORAGE_KEYS.sessions, STORAGE_KEYS.driftEvents]);
+    await this.storage.remove([
+      STORAGE_KEYS.sessions,
+      STORAGE_KEYS.driftEvents,
+      STORAGE_KEYS.dailyBands,
+    ]);
   }
 
   async getPausedUntil(): Promise<number> {
