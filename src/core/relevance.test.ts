@@ -15,6 +15,27 @@ const signal = (over: Partial<VideoSignal>): VideoSignal => ({
 });
 
 describe("assessRelevance", () => {
+  it("재생목록 제목 토큰이 제목 파트에 병합된다 (FR-011 — 3b1b 케이스)", () => {
+    // 목적 "3b1b deep learning" × 제목 "Neural networks" — 토큰 불일치 → 이탈
+    const dlGoal: Goal = { text: "3b1b deep learning", source: "manual", createdAt: 0 };
+    const withoutPlaylist = assessRelevance(
+      signal({ videoId: "pl1", title: "Neural networks", channel: "3Blue1Brown" }),
+      dlGoal,
+      noAction,
+    );
+    expect(withoutPlaylist.band).toBe("drift");
+
+    // 같은 영상이 재생목록 "3b1b deep learning" 안에서 재생 중 — 제목 파트 병합으로 경계 이상
+    const withPlaylist = assessRelevance(
+      signal({ videoId: "pl1", title: "Neural networks", channel: "3Blue1Brown", playlist: "3b1b deep learning" }),
+      dlGoal,
+      noAction,
+    );
+    expect(withPlaylist.score).toBeGreaterThan(withoutPlaylist.score);
+    expect(withPlaylist.band).not.toBe("drift");
+    expect(withPlaylist.reasons.some((r) => r.includes("재생목록"))).toBe(true);
+  });
+
   it("제목 전체 일치 + 검색 직후(+10) → on-goal(60)", () => {
     // 제목 커버리지 3/3 → 50(제목 가중 0.5) + 검색 직후 +10 = 60
     const result = assessRelevance(

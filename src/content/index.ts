@@ -111,11 +111,34 @@ function readVideoTags(): string[] {
   return [...tags].slice(0, 20);
 }
 
+/**
+ * 재생목록(큐 패널) 제목 (FR-011) — 재생목록 시청 컨텍스트.
+ * 셀렉터는 유튜브 리디자인에 깨질 수 있다 — 실패 시 빈 문자열(fail-open, 미첨부).
+ */
+function readPlaylistTitle(): string {
+  const el =
+    document.querySelector<HTMLElement>("ytd-playlist-panel-renderer #playlist-title") ??
+    document.querySelector<HTMLElement>("h1#playlist-title") ??
+    document.querySelector<HTMLElement>("ytd-playlist-header-renderer h1");
+  if (el === null) return "";
+  // title 속성이 풀 네임을 갖는 경우가 많다 — 없으면 텍스트 내용으로
+  const text = (el.getAttribute("title") ?? el.textContent ?? "").replace(/\s+/g, " ").trim();
+  return text;
+}
+
 /** 제목까지 수집되지 않으면 null — 호출 측이 다음 폴링에서 재시도한다 */
 function collectVideoSignal(videoId: string): VideoSignal | null {
   const title = readVideoTitle();
   if (title === "") return null;
-  return { videoId, title, channel: readChannelName(), tags: readVideoTags() };
+  const playlist = readPlaylistTitle();
+  return {
+    videoId,
+    title,
+    channel: readChannelName(),
+    tags: readVideoTags(),
+    // 빈 값은 미첨부 — 계약상 선택 필드(fail-open)
+    ...(playlist !== "" ? { playlist } : {}),
+  };
 }
 
 function activeVideoElement(): HTMLVideoElement | null {
