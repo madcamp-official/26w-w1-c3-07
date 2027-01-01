@@ -65,7 +65,15 @@ function GeneralTab({ store }: { store: TtokbaroStore }) {
             <select
               aria-label="위젯 위치"
               value={settings.widget.corner}
-              onChange={(e) => update({ widget: { ...settings.widget, corner: e.target.value as Settings["widget"]["corner"] } })}
+              onChange={(e) =>
+                update({
+                  widget: {
+                    ...settings.widget,
+                    corner: e.target.value as Settings["widget"]["corner"],
+                    position: null,
+                  },
+                })
+              }
               className={selectBase}
             >
               {CORNER_OPTIONS.map((o) => (
