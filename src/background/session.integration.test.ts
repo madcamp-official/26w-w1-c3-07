@@ -7,8 +7,9 @@
  */
 import { describe, expect, it } from "vitest";
 import { InMemoryStorage, TtokbaroStore } from "../core/storage";
-import { SESSION_INACTIVITY_MS, STORAGE_KEYS } from "../core/types";
-import type { BackgroundMessage, VideoActionSignals } from "../core/types";
+import { DEFAULT_SETTINGS, SESSION_INACTIVITY_MS, STORAGE_KEYS } from "../core/types";
+import type { BackgroundMessage, Goal, VideoActionSignals, VideoSignal } from "../core/types";
+import type { LlmClientConfig } from "../core/llm";
 import { SessionManager } from "./session";
 
 const T0 = Date.now();
@@ -23,10 +24,19 @@ interface Harness {
   advance: (ms: number) => void;
 }
 
-function makeHarness(): Harness {
+function makeHarness(
+  options: {
+    storageData?: Record<string, unknown>;
+    classifyRelevance?: (
+      signal: VideoSignal,
+      goal: Goal,
+      cfg: LlmClientConfig,
+    ) => Promise<{ band: "on-goal" | "borderline" | "drift"; reason: string } | null>;
+  } = {},
+): Harness {
   let t = T0;
   let seq = 0;
-  const store = new TtokbaroStore(new InMemoryStorage());
+  const store = new TtokbaroStore(new InMemoryStorage(options.storageData));
   const sent: BackgroundMessage[] = [];
   const manager = new SessionManager(
     store,
@@ -35,6 +45,9 @@ function makeHarness(): Harness {
       now: () => t,
       normalizeQuery: async () => ({ text: "리액트 튜토리얼", source: "auto-search-llm" }),
       newId: () => `sid-${(seq += 1)}`,
+      ...(options.classifyRelevance !== undefined
+        ? { classifyRelevance: options.classifyRelevance }
+        : {}),
     },
   );
   const replies: BackgroundMessage[] = [];
@@ -260,5 +273,151 @@ describe("SessionLog.lastActivityAt (역산 종료·복구 정확도)", () => {
 
   it("STORAGE_KEYS.dailyBands 키가 계약에 존재한다", () => {
     expect(STORAGE_KEYS.dailyBands).toBe("ttokbaro:daily-bands");
+  });
+});
+
+describe("경계 케이스 LLM 판정 보강 (FR-010)", () => {
+  const settingsWithKey = {
+    [STORAGE_KEYS.settings]: {
+      ...DEFAULT_SETTINGS,
+      apiKeys: { ...DEFAULT_SETTINGS.apiKeys, gemini: "test-key" },
+    },
+  };
+  const startOfDay = (ms: number): number => {
+    const d = new Date(ms);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  };
+  const lastAssessment = (h: Harness) => {
+    const reply = h.replies[h.replies.length - 1] as Extract<
+      BackgroundMessage,
+      { type: "drift-assessment-result" }
+    >;
+    expect(reply.type).toBe("drift-assessment-result");
+    return reply.assessment;
+  };
+
+  it("경계 판정 → LLM이 부합으로 정정(engine=llm)·사용량·캐시 기록, 재판정은 캐시", async () => {
+    let classifyCalls = 0;
+    const h = makeHarness({
+      storageData: settingsWithKey,
+      classifyRelevance: async () => {
+        classifyCalls += 1;
+        return { band: "on-goal", reason: "딥러닝 재생목록의 관련 강의" };
+      },
+    });
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "video-changed", signal: mixVideo }, h.reply);
+    const first = lastAssessment(h);
+    expect(first.band).toBe("on-goal");
+    expect(first.engine).toBe("llm");
+    expect(first.score).toBe(75);
+    expect(first.reasons[0]).toContain("딥러닝 재생목록의 관련 강의");
+    expect(classifyCalls).toBe(1);
+
+    // 같은 영상 재판정 — 캐시 히트로 API 미호출
+    await h.manager.handleMessage({ type: "video-changed", signal: mixVideo }, h.reply);
+    const second = lastAssessment(h);
+    expect(second.band).toBe("on-goal");
+    expect(second.engine).toBe("llm");
+    expect(second.reasons[0]).toContain("캐시");
+    expect(classifyCalls).toBe(1);
+
+    // 일일 사용량 1회만 기록 (캐시 히트는 미기록)
+    const raw = await h.store.backingStorage.get([STORAGE_KEYS.llmUsage]);
+    expect((raw[STORAGE_KEYS.llmUsage] as { count: number }).count).toBe(1);
+  });
+
+  it("LLM 실패(null) → 휴리스틱 경계 판정 유지(fail-open)·사용량 미기록", async () => {
+    const h = makeHarness({
+      storageData: settingsWithKey,
+      classifyRelevance: async () => null,
+    });
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "video-changed", signal: mixVideo }, h.reply);
+    const assessment = lastAssessment(h);
+    expect(assessment.band).toBe("borderline");
+    expect(assessment.engine).toBeUndefined();
+    const raw = await h.store.backingStorage.get([STORAGE_KEYS.llmUsage]);
+    expect(raw[STORAGE_KEYS.llmUsage]).toBeUndefined();
+  });
+
+  it("llmRelevance=false → LLM을 호출하지 않는다", async () => {
+    let called = false;
+    const h = makeHarness({
+      storageData: {
+        [STORAGE_KEYS.settings]: {
+          ...DEFAULT_SETTINGS,
+          llmRelevance: false,
+          apiKeys: { ...DEFAULT_SETTINGS.apiKeys, gemini: "test-key" },
+        },
+      },
+      classifyRelevance: async () => {
+        called = true;
+        return { band: "on-goal", reason: "x" };
+      },
+    });
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "video-changed", signal: mixVideo }, h.reply);
+    expect(called).toBe(false);
+    expect(lastAssessment(h).band).toBe("borderline");
+  });
+
+  it("API 키가 없으면 LLM을 호출하지 않는다", async () => {
+    let called = false;
+    const h = makeHarness({
+      classifyRelevance: async () => {
+        called = true;
+        return { band: "on-goal", reason: "x" };
+      },
+    });
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "video-changed", signal: mixVideo }, h.reply);
+    expect(called).toBe(false);
+  });
+
+  it("일일 예산(40회) 소진 → 휴리스틱 유지 + 사유 기록", async () => {
+    let called = false;
+    const h = makeHarness({
+      storageData: {
+        ...settingsWithKey,
+        [STORAGE_KEYS.llmUsage]: { dayStart: startOfDay(T0), count: 40 },
+      },
+      classifyRelevance: async () => {
+        called = true;
+        return { band: "on-goal", reason: "x" };
+      },
+    });
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "video-changed", signal: mixVideo }, h.reply);
+    expect(called).toBe(false);
+    const assessment = lastAssessment(h);
+    expect(assessment.band).toBe("borderline");
+    expect(assessment.reasons.some((r) => r.includes("일일 예산"))).toBe(true);
+  });
+
+  it("부합·이탈 판정(경계 외)은 LLM을 호출하지 않는다 — 무료 한도 보존", async () => {
+    let called = false;
+    const h = makeHarness({
+      storageData: settingsWithKey,
+      classifyRelevance: async () => {
+        called = true;
+        return { band: "drift", reason: "x" };
+      },
+    });
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    // 완전 무관 영상 → drift — LLM 미호출
+    await h.manager.handleMessage(
+      { type: "video-changed", signal: { videoId: "cat", title: "고양이 컴파일", channel: "냥TV", tags: ["고양이"] } },
+      h.reply,
+    );
+    expect(called).toBe(false);
+    expect(lastAssessment(h).band).toBe("drift");
   });
 });

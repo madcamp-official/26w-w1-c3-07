@@ -106,7 +106,15 @@ export function assessRelevance(
   }
 
   const parts: Array<{ label: string; weight: number; tokens: Set<string> }> = [
-    { label: "제목", weight: SIGNAL_WEIGHTS.title, tokens: new Set(tokenize(signal.title)) },
+    {
+      // FR-011 — 재생목록 제목 토큰을 제목 파트에 병합(가중치 구조는 유지)
+      label: signal.playlist !== undefined && signal.playlist !== "" ? "제목·재생목록" : "제목",
+      weight: SIGNAL_WEIGHTS.title,
+      tokens: new Set([
+        ...tokenize(signal.title),
+        ...(signal.playlist !== undefined && signal.playlist !== "" ? tokenize(signal.playlist) : []),
+      ]),
+    },
     { label: "채널", weight: SIGNAL_WEIGHTS.channel, tokens: new Set(tokenize(signal.channel)) },
     {
       label: "태그",

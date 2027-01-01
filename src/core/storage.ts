@@ -186,6 +186,11 @@ function pruneByTime<T>(items: T[], timestampOf: (item: T) => number): T[] {
  * 세션 매니저(background/session.ts)와 popup/options(background/index.ts)가 공유한다.
  */
 export class TtokbaroStore {
+  /** SessionManager가 LLM 판정 캐시 등 파생 저장소를 같은 스토리지 위에 만들 수 있게 노출 */
+  get backingStorage(): StorageLike {
+    return this.storage;
+  }
+
   constructor(private readonly storage: StorageLike) {}
 
   // ---------- 설정 ----------

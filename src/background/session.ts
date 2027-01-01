@@ -33,6 +33,16 @@ import type {
 import { assessRelevance, normalizeChannelName } from "../core/relevance";
 import type { ActionSignals } from "../core/relevance";
 import { normalizeGoal, truncateGoal } from "../core/normalizer";
+import { activeLlmConfig } from "../core/llm";
+import type { LlmClientConfig } from "../core/llm";
+import {
+  LLM_DAILY_BUDGET,
+  LlmRelevanceStore,
+  classifyRelevance,
+  verdictCacheKey,
+  verdictToAssessment,
+} from "../core/llmRelevance";
+import type { LlmVerdict } from "../core/llmRelevance";
 import type { SettingsPatch, TtokbaroStore } from "../core/storage";
 
 /** content script ↔ background long-lived 포트 이름 */
@@ -108,6 +118,14 @@ export interface SessionManagerDeps {
     settings: Settings,
   ) => Promise<{ text: string; source: "auto-search-llm" | "auto-search-raw" }>;
   newId?: () => string;
+  /** 경계 케이스 LLM 의미 판정 (FR-010) — 테스트 주입용. 기본은 core/llmRelevance.classifyRelevance */
+  classifyRelevance?: (
+    signal: VideoSignal,
+    goal: Goal,
+    cfg: LlmClientConfig,
+  ) => Promise<Pick<LlmVerdict, "band" | "reason"> | null>;
+  /** 판정 캐시·일일 예산 저장소 — 기본은 TtokbaroStore와 같은 스토리지를 공유해 생성 */
+  llmStore?: LlmRelevanceStore;
 }
 
 interface ActiveSession {
@@ -166,6 +184,14 @@ export class SessionManager {
     settings: Settings,
   ) => Promise<{ text: string; source: "auto-search-llm" | "auto-search-raw" }>;
   private readonly newId: () => string;
+  /** 경계 케이스 LLM 의미 판정 (FR-010) */
+  private readonly classify: (
+    signal: VideoSignal,
+    goal: Goal,
+    cfg: LlmClientConfig,
+  ) => Promise<Pick<LlmVerdict, "band" | "reason"> | null>;
+  /** LLM 판정 캐시·일일 예산 (FR-010) */
+  private readonly llmStore: LlmRelevanceStore;
 
   constructor(
     private readonly store: TtokbaroStore,
@@ -175,6 +201,8 @@ export class SessionManager {
     this.now = deps.now ?? Date.now;
     this.normalizeQuery = deps.normalizeQuery ?? normalizeGoal;
     this.newId = deps.newId ?? ((): string => crypto.randomUUID());
+    this.classify = deps.classifyRelevance ?? classifyRelevance;
+    this.llmStore = deps.llmStore ?? new LlmRelevanceStore(store.backingStorage);
   }
 
   /** 서비스 워커 기동 시 1회 — 설정/목적/일시정지/일간 집계 로드 + 미종료 세션 복구.
@@ -443,7 +471,9 @@ export class SessionManager {
         msg.action?.freshSearch === true ||
         (this.lastSearchAt !== null && t - this.lastSearchAt < SEARCH_FRESH_MS),
     };
-    const assessment = assessRelevance(msg.signal, this.goal, action, this.settings.allowedChannels);
+    const heuristic = assessRelevance(msg.signal, this.goal, action, this.settings.allowedChannels);
+    // FR-010 — 경계(35~54점)일 때만 LLM 의미 판정으로 보강한다. 실패·예산 초과는 휴리스틱 유지.
+    const assessment = await this.refineBorderlineWithLlm(msg.signal, this.goal, heuristic);
     this.lastBand = assessment.band;
     this.nonGoalStreak = assessment.band === "on-goal" ? 0 : this.nonGoalStreak + 1;
     // 이탈 중에 목적 부합 영상으로 돌아왔다면(drift-ended 누락 보완) 에피소드를 복귀로 닫는다
@@ -452,6 +482,50 @@ export class SessionManager {
     }
     reply({ type: "drift-assessment-result", assessment });
     this.broadcast({ type: "state-changed", state: this.buildState() });
+  }
+
+  /**
+   * FR-010 — 경계 케이스 LLM 보강.
+   * 조건: 휴리스틱 band가 borderline · llmRelevance ON · 활성 프로바이더 키 있음.
+   * 1) 캐시 히트 → 즉시 판정 재사용(API 미호출)
+   * 2) 일일 예산 초과 → 휴리스틱 유지(사유만 reasons에 기록)
+   * 3) LLM 호출(타임아웃 4초) → 성공 시 판정 교체·사용량 기록·캐시 저장, 실패 시 휴리스틱(fail-open)
+   */
+  private async refineBorderlineWithLlm(
+    signal: VideoSignal,
+    goal: Goal,
+    heuristic: DriftAssessment,
+  ): Promise<DriftAssessment> {
+    if (heuristic.band !== "borderline") return heuristic;
+    if (!this.settings.llmRelevance) return heuristic;
+    const cfg = activeLlmConfig(this.settings);
+    if (cfg === null) return heuristic;
+
+    const key = verdictCacheKey(signal.videoId, goal.text);
+    const cached = await this.llmStore.getVerdict(key);
+    if (cached !== null) {
+      return verdictToAssessment(cached, signal.videoId, true);
+    }
+
+    const used = await this.llmStore.usageToday();
+    if (used >= LLM_DAILY_BUDGET) {
+      return {
+        ...heuristic,
+        reasons: [...heuristic.reasons, `LLM 일일 예산(${LLM_DAILY_BUDGET}회) 초과 — 휴리스틱 판정 유지`],
+      };
+    }
+
+    const verdict = await this.classify(signal, goal, cfg);
+    if (verdict === null) return heuristic; // fail-open — 재시도 없음
+    await this.llmStore.recordUsage();
+    const stored: LlmVerdict = {
+      ...verdict,
+      at: this.now(),
+      provider: cfg.provider,
+      model: cfg.model,
+    };
+    await this.llmStore.putVerdict(key, stored);
+    return verdictToAssessment(stored, signal.videoId, false);
   }
 
   private async onWatchTick(msg: MsgOf<"watch-tick">): Promise<void> {
