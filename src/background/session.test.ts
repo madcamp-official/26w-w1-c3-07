@@ -174,7 +174,8 @@ describe("SessionManager — 경고 (FR-004)", () => {
   });
 
   it("normal 모드: 첫 이탈 L1 → 반복 이탈 L2", async () => {
-    const h = makeHarness({ strictness: "normal" });
+    // v0.1.4 — 경고 레벨은 설정의 L1/L2/L3 사용 체크박스도 반영한다(프리셋 선택 시 동기화됨)
+    const h = makeHarness({ strictness: "normal", l1Enabled: true, l2Enabled: true });
     const assessment = await searchAndDetectDrift(h);
     await h.manager.handleMessage({ type: "drift-started", assessment }, h.reply);
     h.advance(1000);
@@ -187,7 +188,7 @@ describe("SessionManager — 경고 (FR-004)", () => {
   });
 
   it("strict 모드: 첫 이탈 L2 → 반복 이탈 L3", async () => {
-    const h = makeHarness({ strictness: "strict" });
+    const h = makeHarness({ strictness: "strict", l1Enabled: true, l2Enabled: true, l3Enabled: true });
     const assessment = await searchAndDetectDrift(h);
     await h.manager.handleMessage({ type: "drift-started", assessment }, h.reply);
     h.advance(1000);
@@ -212,6 +213,49 @@ describe("SessionManager — 경고 (FR-004)", () => {
     );
     expect(showWarnings(h.sent)).toHaveLength(0);
     expect(h.manager.getState().stats.driftCount).toBe(0);
+  });
+
+  it("v0.1.4 — L1 사용 체크박스 OFF → 경고 없음(이탈 로그·카운트는 유지)", async () => {
+    const h = makeHarness({ strictness: "basic", l1Enabled: false });
+    const assessment = await searchAndDetectDrift(h);
+    await h.manager.handleMessage({ type: "drift-started", assessment }, h.reply);
+    expect(showWarnings(h.sent)).toHaveLength(0);
+    expect(h.manager.getState().stats.driftCount).toBe(1);
+    const events = await h.store.getDriftEvents();
+    expect(events[0].warningLevel).toBeNull();
+  });
+
+  it("v0.1.4 — strict에서 L3 OFF → 반복 이탈(L3 계산) 시 무경고", async () => {
+    const h = makeHarness({ strictness: "strict", l1Enabled: true, l2Enabled: true, l3Enabled: false });
+    const assessment = await searchAndDetectDrift(h);
+    await h.manager.handleMessage({ type: "drift-started", assessment }, h.reply); // 첫 이탈 L2
+    h.advance(1000);
+    await h.manager.handleMessage(
+      { type: "video-changed", signal: { ...catVideo, videoId: "cat2" } },
+      h.reply,
+    );
+    await h.manager.handleMessage({ type: "drift-started", assessment }, h.reply); // 반복 → L3 꺼짐
+    expect(showWarnings(h.sent).map((warning) => warning.level)).toEqual([2]);
+  });
+
+  it("v0.1.4 — [계속 보기] 후 다른 채널 이탈 → 반복 이탈로 L3 게이트 (streak 리셋 않함)", async () => {
+    const h = makeHarness({ strictness: "strict", l1Enabled: true, l2Enabled: true, l3Enabled: true });
+    const assessment = await searchAndDetectDrift(h);
+    await h.manager.handleMessage({ type: "drift-started", assessment }, h.reply); // 첫 이탈 L2
+    await h.manager.handleMessage(
+      { type: "warning-response", level: 2, response: "keep-watching", assessment },
+      h.reply,
+    );
+    // 같은 채널은 면제, 다른 채널 무관 영상은 streak 유지 → 반복 이탈(L3)
+    await h.manager.handleMessage(
+      { type: "video-changed", signal: { videoId: "dog1", title: "개 컴파일", channel: "멍TV", tags: [] } },
+      h.reply,
+    );
+    await h.manager.handleMessage(
+      { type: "drift-started", assessment: { ...assessment, videoId: "dog1" } },
+      h.reply,
+    );
+    expect(showWarnings(h.sent).map((warning) => warning.level)).toEqual([2, 3]);
   });
 });
 
@@ -322,13 +366,71 @@ describe("SessionManager — 시청 누적/세션 종료 (FR-005)", () => {
     const state = h.manager.getState();
     expect(state.phase).toBe("idle");
     expect(state.sessionId).toBeNull();
-    // v0.1.3 — 종료 시 목적을 삭제하지 않고 종료+1시간 TTL 스탬프로 보존한다 (FR-002).
-    // phase는 idle(위젯 숨김)이고 state.goal은 스탬프 사본 — TTL 안 재방문 시 복원된다.
+    // v0.1.4(feedback-3) — 사용자가 [세션 종료]로 닫으면 목적을 완전히 비운다.
+    // TTL 보존은 탭 닫힘(pagehide)·무활동 종료에만 적용된다(아래 tab-close 테스트).
+    expect(state.goal).toBeNull();
+    expect(await h.store.getGoal()).toBeNull();
+    // 위젯 위치도 초기화 — 드래그 위치가 남아 있으면 다음 세션에서 그 위치에 부활한다
+    const settings = await h.store.loadSettings();
+    expect(settings.widget.position).toBeNull();
+  });
+
+  it("v0.1.4 — 탭 닫힘(tab-close) 종료는 목적을 종료+1시간 TTL로 보존한다(재방문 복원)", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage(
+      { type: "watch-tick", videoId: "v", band: "on-goal", ms: 5000 },
+      h.reply,
+    );
+    await h.manager.handleMessage({ type: "session-end", by: "tab-close" }, h.reply);
+    const state = h.manager.getState();
+    expect(state.phase).toBe("idle");
     expect(state.goal?.text).toBe("리액트 튜토리얼");
-    expect(state.goal?.expiresAt).toBeDefined();
-    const persisted = await h.store.getGoal();
-    expect(persisted).toEqual(state.goal);
-    expect(persisted?.expiresAt).toBeGreaterThan(Date.now());
+    expect(state.goal?.expiresAt).toBeGreaterThan(Date.now());
+    expect(await h.store.getGoal()).toEqual(state.goal);
+  });
+
+  it("v0.1.4 — 판정 대기 틱(band=null)은 판정 확정 시 소급 귀속 — 부합률 100% 시작", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    // 새 영상 재생 직후 — 판정(drift-assessment-result) 도착 전 3초는 band=null
+    await h.manager.handleMessage(
+      { type: "watch-tick", videoId: "og1", band: null, ms: 3000 },
+      h.reply,
+    );
+    const mid = h.manager.getState().stats;
+    expect(mid.watchMs).toBe(3000);
+    expect(mid.onGoalMs).toBe(0); // 아직 판정 전 — 비부합으로 세지 않도록 대기 중
+    // 판정 확정(on-goal) → 대기분이 부합으로 소급 귀속된다
+    await h.manager.handleMessage(
+      {
+        type: "video-changed",
+        signal: { videoId: "og1", title: "리액트 튜토리얼 강의", channel: "code factory", tags: [] },
+      },
+      h.reply,
+    );
+    const stats = h.manager.getState().stats;
+    expect(stats.onGoalMs).toBe(3000);
+    expect(stats.watchMs).toBe(3000);
+    // 일간 3색 집계에도 소급 반영된다
+    const daily = await h.store.getDailyBands();
+    expect(daily.at(-1)?.onGoalMs).toBe(3000);
+  });
+
+  it("v0.1.4 — 판정 확정 전 세션 종료 → 대기분은 비부합으로 세지 않는다(fail-open)", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage(
+      { type: "watch-tick", videoId: "og1", band: null, ms: 3000 },
+      h.reply,
+    );
+    await h.manager.handleMessage({ type: "session-end", by: "user" }, h.reply);
+    const logs = await h.store.getSessionLogs();
+    expect(logs[0].watchMs).toBe(3000);
+    expect(logs[0].onGoalMs).toBe(0);
   });
 
   it("30분 무활동 → 다음 활동 시점에 이전 세션 역산 종료 + 신규 세션 시작", async () => {

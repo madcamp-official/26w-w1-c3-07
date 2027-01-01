@@ -474,7 +474,7 @@ describe("경계 케이스 LLM 판정 보강 (FR-010)", () => {
   });
 });
 
-describe("목적 복원 TTL (FR-002 v0.1.3 — 새로고침·재방문 시 이전 목적 유지)", () => {
+describe("목적 복원 TTL (FR-002 v0.1.3 — 새로고침·재방문 시 이전 목적 유지 · v0.1.4 탭 닫힘/무활동에 한정)", () => {
   /** 목적 "리액트 튜토리얼"과 토큰이 전부 일치하는 부합 영상 */
   const onGoalVideo = { videoId: "og1", title: "리액트 튜토리얼 강의", channel: "code factory", tags: [] };
 
@@ -483,7 +483,7 @@ describe("목적 복원 TTL (FR-002 v0.1.3 — 새로고침·재방문 시 이�
     await h.manager.init();
     await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
     await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 5000 }, h.reply);
-    await h.manager.endSession("user");
+    await h.manager.endSession("tab-close");
 
     // 메모리·스토리지 모두 스탬프 사본으로 보존 (phase는 idle — 위젯 숨김)
     const persisted = await h.store.getGoal();
@@ -497,7 +497,7 @@ describe("목적 복원 TTL (FR-002 v0.1.3 — 새로고침·재방문 시 이�
     await h.manager.init();
     await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
     await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 5000 }, h.reply);
-    await h.manager.endSession("user"); // 새로고침(pagehide → session-end)
+    await h.manager.endSession("tab-close"); // 새로고침(pagehide → session-end)
     h.advance(10 * 60 * 1000); // 10분 뒤 재방문
 
     // 재방문 첫 활동 — video-changed → 새 세션이 복원 목적을 채택한다
@@ -520,7 +520,7 @@ describe("목적 복원 TTL (FR-002 v0.1.3 — 새로고침·재방문 시 이�
     await h.manager.init();
     await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
     await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 5000 }, h.reply);
-    await h.manager.endSession("user");
+    await h.manager.endSession("tab-close");
     h.advance(61 * 60 * 1000); // 1시간 1분 뒤
 
     await h.manager.handleMessage({ type: "video-changed", signal: onGoalVideo }, h.reply);
@@ -547,12 +547,57 @@ describe("목적 복원 TTL (FR-002 v0.1.3 — 새로고침·재방문 시 이�
     await h.manager.init();
     await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
     await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 5000 }, h.reply);
-    await h.manager.endSession("user");
+    await h.manager.endSession("tab-close");
     h.advance(61 * 60 * 1000);
 
     const revived = new SessionManager(h.store, () => {}, { now: () => T0 + 61 * 60 * 1000 + 5000 });
     await revived.init();
     expect(revived.getState().goal).toBeNull();
     expect(await h.store.getGoal()).toBeNull();
+  });
+
+  it("v0.1.4 — 사용자 [세션 종료]는 목적·위젯 위치를 완전 초기화한다 (feedback-3)", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.applySettings({ widget: { position: { x: 500, y: 500 } } });
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 5000 }, h.reply);
+    await h.manager.endSession("user");
+    expect(h.manager.getState().goal).toBeNull();
+    expect(await h.store.getGoal()).toBeNull();
+    const settings = await h.store.loadSettings();
+    expect(settings.widget.position).toBeNull();
+    // 이후 활동이 목적 없는 세션(no-goal)을 열 뿐, 낡은 목적은 부활하지 않는다
+    await h.manager.handleMessage({ type: "video-changed", signal: onGoalVideo }, h.reply);
+    expect(h.manager.getState().phase).toBe("no-goal");
+    expect(h.manager.getState().goal).toBeNull();
+  });
+
+  it("v0.1.4 — 채널 면제(계속 보기)는 세션 종료·SW 재시작 후에도 유지된다 (feedback-3 재현 B)", async () => {
+    const catVideo = { videoId: "cat1", title: "고양이 컴파일", channel: "냥TV", tags: [] };
+    const drift = { score: 0, band: "drift" as const, reasons: [], videoId: "cat1" };
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "video-changed", signal: catVideo }, h.reply);
+    await h.manager.handleMessage({ type: "drift-started", assessment: drift }, h.reply);
+    await h.manager.handleMessage(
+      { type: "warning-response", level: 1, response: "keep-watching", assessment: drift },
+      h.reply,
+    );
+    // 탭 닫힘 종료 — 면제가 스토리지에 남는다(세션 경계에서 소거되지 않음)
+    await h.manager.endSession("tab-close");
+    // SW 재시작 5분 후 재방문 — 목적(TTL)·면제 모두 복구된다
+    h.advance(5 * 60 * 1000);
+    const revived = new SessionManager(h.store, () => {}, { now: () => T0 + 5 * 60 * 1000 });
+    await revived.init();
+    await revived.handleMessage(
+      { type: "video-changed", signal: { ...catVideo, videoId: "cat2" } },
+      h.reply,
+    );
+    const reply = h.replies.at(-1) as Extract<BackgroundMessage, { type: "drift-assessment-result" }>;
+    expect(reply.type).toBe("drift-assessment-result");
+    expect(reply.assessment.band).toBe("on-goal");
+    expect(reply.assessment.reasons[0]).toContain("면제");
   });
 });

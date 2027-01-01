@@ -83,6 +83,12 @@ describe("fallbackGoal", () => {
   it("정리 결과가 비면 원문을 유지한다", () => {
     expect(fallbackGoal("뭐")).toBe("뭐");
   });
+
+  it("v0.1.4 — 조사 제거로 명사를 왜곡하지 않는다(호랑이 → 호랑 방지, feedback-3 · Notion #1)", () => {
+    expect(fallbackGoal("호랑이")).toBe("호랑이");
+    expect(fallbackGoal("호랑이 사냥")).toBe("호랑이 사냥");
+    expect(fallbackGoal("고양이")).toBe("고양이");
+  });
 });
 
 describe("normalizeGoal", () => {
