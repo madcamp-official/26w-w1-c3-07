@@ -519,8 +519,9 @@ export function createMockDataSource(): TtokbaroDataSource & { demo: MockDemoCon
     },
 
     showOnboardingAgain() {
-      // 실구현: chrome.storage의 onboarded 플래그를 해제한다.
+      // 데모는 탭 이동이 없으므로 즉시 온보딩을 다시 표시한다 (결과는 항상 기존 탭 경유)
       emitUi({ type: "request-onboarding" });
+      return Promise.resolve({ ok: true, openedTab: false });
     },
 
     completeOnboarding(

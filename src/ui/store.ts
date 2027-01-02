@@ -30,6 +30,7 @@ import {
   type WarningPayload,
   type WarningResponse,
 } from "../core/types";
+import { LLM_PROVIDERS, providerInfo, resolveModel } from "../core/llm";
 
 /** 일간 3색(부합/경계/이탈) 집계 — 계약은 core/types.ts가 소유한다 (재수출) */
 export type { DailyBands };
@@ -66,6 +67,13 @@ export interface ConnectionTestResult {
   message: string;
 }
 
+/** 설정 "온보딩 다시 보기" 결과 — background의 reshow-onboarding 응답 ({ ok, openedTab }) */
+export interface ReshowOnboardingResult {
+  ok: boolean;
+  /** background가 유튜브 홈을 새 탭으로 열었는지 (false = 기존 유튜브 탭을 앞으로 내세움) */
+  openedTab: boolean;
+}
+
 export interface TtokbaroDataSource {
   getSnapshot(): DataSourceSnapshot;
   /** 스냅샷 변경 구독 → unsubscribe */
@@ -83,8 +91,8 @@ export interface TtokbaroDataSource {
   exportCsv(): void;
   /** [연결 테스트] — background 경유 ping (콘텐츠 CORS 회피, FR-008) */
   testLlmConnection(provider: LlmProvider, apiKey: string, model?: string): Promise<ConnectionTestResult>;
-  /** 설정 "온보딩 다시 보기" — 실구현은 재표시 플래그를 해제 */
-  showOnboardingAgain(): void;
+  /** 설정 "온보딩 다시 보기" — background가 유튜브 탭을 앞으로 내세우고(없으면 홈을 열고) 온보딩 플래그를 해제한다 */
+  showOnboardingAgain(): Promise<ReshowOnboardingResult>;
   /** 온보딩 완료 — 엄격도 저장 + 재표시 방지 플래그. llm이 있으면 프로바이더·모델·키도 저장한다 (FR-009) */
   completeOnboarding(
     strictness: Strictness,
@@ -120,8 +128,8 @@ export interface TtokbaroStoreState {
   warning: ActiveWarning | null;
   /** S5-A 세션 종료 배너 */
   endBanner: SessionLog | null;
-  /** S1 온보딩 스텝 (0 = 닫힘) — 스텝4는 LLM 연결(선택, FR-009) */
-  onboardingStep: 0 | 1 | 2 | 3 | 4;
+  /** S1 온보딩 스텝 (0 = 닫힘) — 스텝4는 LLM 요금제 선택(선택, FR-009), 스텝5는 유료 모델 연결 */
+  onboardingStep: 0 | 1 | 2 | 3 | 4 | 5;
   /** 온보딩 스텝3 임시 엄격도 */
   onboardingStrictness: Strictness;
   /** 편집 상태의 최근 목적 추천 칩 */
@@ -144,7 +152,7 @@ export interface TtokbaroStoreActions {
   markGoalHighlight(): void;
   // 온보딩
   startOnboarding(): void;
-  setOnboardingStep(step: 1 | 2 | 3 | 4): void;
+  setOnboardingStep(step: 1 | 2 | 3 | 4 | 5): void;
   setOnboardingStrictness(strictness: Strictness): void;
   /** ESC/건너뛰기 — 기본 모드로 저장하고 닫는다 (FR-007) */
   skipOnboarding(): void;
@@ -159,7 +167,7 @@ export interface TtokbaroStoreActions {
   resetStats(): void;
   exportCsv(): void;
   testLlmConnection(provider: LlmProvider, apiKey: string, model?: string): Promise<ConnectionTestResult>;
-  showOnboardingAgain(): void;
+  showOnboardingAgain(): Promise<ReshowOnboardingResult>;
   setPlayerRect(rect: PlayerRect | null): void;
 }
 
@@ -173,6 +181,30 @@ export const WIDGET_HIDE_MS = 10 * 60 * 1000;
 
 /** 하이라이트 지속 (검색어에서 갱신됨 연출) */
 export const GOAL_HIGHLIGHT_MS = 2600;
+
+/** 온보딩 스텝4의 LLM 요금제 — 무료 모델 | 유료 모델 */
+export type LlmPlan = "free" | "paid";
+
+/** 저장된 프로바이더로 온보딩 스텝4의 기본 요금제를 고른다 (무료 기본, 유료 저장 시 유료) */
+export function llmPlanOf(provider: LlmProvider): LlmPlan {
+  return providerInfo(provider).free ? "free" : "paid";
+}
+
+/**
+ * 온보딩 스텝4·5 폼 초기값 — "온보딩 다시 보기"가 저장된 프로바이더·모델·키로 시작하게 한다.
+ * 저장 프로바이더가 요금제와 같으면 그대로, 다르면 그 요금제 첫 프로바이더의 기본 모델로 시작한다.
+ */
+export function llmFormDefaults(
+  plan: LlmPlan,
+  saved: { provider: LlmProvider; model: string; key: string },
+): { provider: LlmProvider; model: string; key: string } {
+  const wantFree = plan === "free";
+  if (providerInfo(saved.provider).free === wantFree) {
+    return { provider: saved.provider, model: resolveModel(saved.provider, saved.model), key: saved.key };
+  }
+  const first = LLM_PROVIDERS.find((p) => p.free === wantFree) ?? LLM_PROVIDERS[0];
+  return { provider: first.id, model: resolveModel(first.id, ""), key: "" };
+}
 
 /** 엄격도 프리셋 → 경고 단계 조합 (FR-004/FR-006 표) */
 export function strictnessToLevels(strictness: Strictness): Pick<

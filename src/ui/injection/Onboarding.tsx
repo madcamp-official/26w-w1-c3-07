@@ -1,8 +1,11 @@
 /**
- * S1 온보딩 4스텝 오버레이 (FR-007 · FR-009) — 환영 / 작동 방식 / 엄격도 선택 / LLM 연결(선택).
- * 키보드 조작: →/Enter 다음, ← 이전(스텝2·4), ESC 전체 건너뛰기(기본 모드 저장).
+ * S1 온보딩 5스텝 오버레이 (FR-007 · FR-009) —
+ * 환영 / 작동 방식 / 엄격도 선택 / LLM 요금제 선택(무료|유료) / 유료 모델 연결.
+ * 키보드 조작: →/Enter 다음(스텝4는 유료 선택 시에만 다음 — 무료에서 Enter는 곧 완료),
+ * ← 이전(스텝2·4·5), ESC 전체 건너뛰기(기본 모드 저장).
  * 스텝3에서는 뒤로가기 없음(실수 변경은 설정에서).
  * 스텝4는 키 없이 [설정 완료]해도 무방 — 휴리스틱 엔진으로 동작한다(fail-open 계약).
+ * "온보딩 다시 보기"는 저장된 프로바이더·모델·키로 시작한다(유료 저장 시 유료 플랜, 기본은 무료).
  */
 import { useEffect, useState } from "react";
 import { useStore } from "zustand";
@@ -11,6 +14,8 @@ import { RadioCard, btnGhost, btnGoal, btnPrimary, inputBase } from "../componen
 import { LLM_PROVIDERS, providerInfo, resolveModel } from "../../core/llm";
 import type { LlmProvider, Strictness } from "../../core/types";
 import type { ConnectionTestResult, TtokbaroStore } from "../store";
+import { llmFormDefaults, llmPlanOf, type LlmPlan } from "../store";
+import type { ProviderInfo } from "../../core/llm";
 import { OVERLAY_Z } from "./OverlayRoot";
 
 const STRICTNESS_OPTIONS: Array<{
@@ -19,9 +24,27 @@ const STRICTNESS_OPTIONS: Array<{
   description: string;
 }> = [
   { value: "basic", title: "기본 — 부드러운 알림", description: "관련 없는 영상 감지 시 토스트만 띄워요" },
-  { value: "normal", title: "보통 — 확인 요청", description: "2회 연속 이탈 시 확인 다이얔로그가 떠요" },
+  { value: "normal", title: "보통 — 확인 요청", description: "2회 연속 이탈 시 확인 다이얼로그가 떠요" },
   { value: "strict", title: "엄격 — 강제 게이트", description: "이탈 영상은 확인 화면을 통과해야 재생돼요" },
 ];
+
+/** 스텝4 요금제 카드 — 무료가 기본 선택이다 */
+const PLAN_OPTIONS: Array<{ value: LlmPlan; title: string; description: string }> = [
+  {
+    value: "free",
+    title: "무료 모델 (기본값)",
+    description: "Gemini·OpenRouter 무료 모델 — 키만 있으면 하루 소수 회까지 무료로 써요",
+  },
+  {
+    value: "paid",
+    title: "유료 모델",
+    description: "OpenAI·Anthropic — 유료 크레딧으로 판정 정확도를 높여요",
+  },
+];
+
+/** 요금제 그룹별 프로바이더 선택지 — 무료: Gemini·OpenRouter / 유료: OpenAI·Anthropic */
+const FREE_PROVIDERS = LLM_PROVIDERS.filter((p) => p.free);
+const PAID_PROVIDERS = LLM_PROVIDERS.filter((p) => !p.free);
 
 function ConceptIcon({ kind }: { kind: "search" | "widget" | "alert" }) {
   const common = { width: 20, height: 20, viewBox: "0 0 20 20", "aria-hidden": true } as const;
@@ -50,14 +73,22 @@ function ConceptIcon({ kind }: { kind: "search" | "widget" | "alert" }) {
   );
 }
 
-/** 스텝4 — LLM 연결(선택). 스텝 내부 상태는 뷰가 소유하고 완료 시에만 저장한다. */
-function LlmStep({
+/**
+ * LLM 연결 폼 — 스텝4(무료)·스텝5(유료) 공용. 전달된 요금제 그룹의 프로바이더만 선택지로 준다.
+ * 스텝 내부 상태는 뷰가 소유하고 완료 시에만 저장한다(onDraftChange로 임시값을 부모에 흘린다).
+ */
+function LlmForm({
+  providers,
+  hint,
   initialProvider,
   initialModel,
   initialKey,
   onTest,
   onDraftChange,
 }: {
+  providers: readonly ProviderInfo[];
+  /** 폼 아래에 붙는 안내 문구 (키 없이 완료해도 된다는 뜻 등) */
+  hint: string;
   initialProvider: LlmProvider;
   initialModel: string;
   initialKey: string;
@@ -79,7 +110,7 @@ function LlmStep({
     setTestResult(null);
   };
 
-  // 임시값 변경을 부모에게 항상 반영한다 (스텝4 내에서만 유효)
+  // 임시값 변경을 부모에게 항상 반영한다 (스텝4·5 내에서만 유효)
   useEffect(() => {
     onDraftChange({ provider, apiKey: keyDraft, model });
   }, [provider, keyDraft, model, onDraftChange]);
@@ -97,41 +128,23 @@ function LlmStep({
   };
 
   return (
-    <div className="mt-4">
-      <h2 className="text-[17px] font-bold text-ink">더 똑똑하게 도와줄까요? (선택)</h2>
-      <p className="mt-1.5 text-[12px] leading-relaxed text-ink-soft">
-        LLM 키를 연결하면 검색어 정제와 애매한 영상의 의미 판단이 더 정확해져요. 키 없이 완료해도
-        모든 기능은 그대로 작동해요 — 나중에 설정에서도 연결할 수 있어요.
-      </p>
-      <div role="radiogroup" aria-label="LLM 프로바이더 선택" className="mt-3 grid grid-cols-2 gap-1.5">
-        {LLM_PROVIDERS.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            role="radio"
-            aria-checked={provider === p.id}
-            onClick={() => selectProvider(p.id)}
-            className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition-colors duration-150 ${
-              provider === p.id
-                ? "border-goal bg-goal/10"
-                : "border-line bg-black/[.03] hover:border-goal/50"
-            }`}
-          >
-            <span className="flex items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-ink">
+    <div className="mt-3">
+      <label className="block">
+        <span className="mb-1 block text-[11px] font-semibold text-ink-soft">프로바이더</span>
+        <select
+          aria-label="LLM 프로바이더"
+          value={provider}
+          onChange={(e) => selectProvider(e.target.value as LlmProvider)}
+          className="w-full rounded-lg border border-line bg-white px-2.5 py-1.5 text-[13px] text-ink"
+        >
+          {providers.map((p) => (
+            <option key={p.id} value={p.id}>
               {p.label}
-              {p.free && (
-                <span className="shrink-0 rounded-full bg-ongoal/15 px-1.5 py-0.5 text-[10px] font-bold text-ongoal-deep">
-                  무료 모델
-                </span>
-              )}
-            </span>
-            <span className="block text-[11px] leading-snug text-ink-soft">
-              {p.free ? p.freeNote : "유료 크레딧 사용"}
-            </span>
-          </button>
-        ))}
-      </div>
-      <label className="mt-3 block">
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="mt-2 block">
         <span className="mb-1 block text-[11px] font-semibold text-ink-soft">모델</span>
         <select
           aria-label="LLM 모델"
@@ -191,14 +204,15 @@ function LlmStep({
         </a>
         {" · "}요청은 프로바이더로 직접 전송되며 똑바로 서버를 거치지 않아요.
       </p>
+      <p className="mt-1.5 text-[11px] leading-relaxed text-ink-soft">{hint}</p>
     </div>
   );
 }
 
 export interface OnboardingViewProps {
-  step: 1 | 2 | 3 | 4;
+  step: 1 | 2 | 3 | 4 | 5;
   strictness: Strictness;
-  /** 스텝4 초기값 — "온보딩 다시 보기" 시 기존 설정에서 시작 */
+  /** 스텝4·5 초기값 — "온보딩 다시 보기" 시 기존 설정에서 시작 */
   llmDefaults: { provider: LlmProvider; model: string; key: string };
   onNext(): void;
   onBack(): void;
@@ -219,7 +233,29 @@ export function OnboardingView({
   onSelectStrictness,
   onTestLlm,
 }: OnboardingViewProps) {
-  // 키보드: ESC 건너뛰기, →/Enter 다음, ← 이전(스텝2·4 — 스텝3은 뒤로 없음)
+  // 요금제(스텝4) — 저장된 프로바이더가 유료면 유료, 기본은 무료로 시작한다
+  const [plan, setPlan] = useState<LlmPlan>(() => llmPlanOf(llmDefaults.provider));
+  // 스텝4(무료)·스텝5의 키 입력값을 완료 버튼이 읽을 수 있게 뷰가 보관한다
+  const [llmDraft, setLlmDraft] = useState<{ provider: LlmProvider; apiKey: string; model: string } | null>(
+    null,
+  );
+
+  const selectPlan = (next: LlmPlan) => {
+    setPlan(next);
+    setLlmDraft(null); // 요금제가 바뀌면 다른 폼의 임시값을 믿지 않는다
+  };
+
+  // 키가 입력돼 있으면 같이 저장, 비어 있으면 키 없이 완료(기본 경로)
+  const finishFromDraft = () => {
+    const draft = llmDraft;
+    if (draft !== null && draft.apiKey.trim() !== "") {
+      onFinish({ provider: draft.provider, apiKey: draft.apiKey.trim(), model: draft.model });
+    } else {
+      onFinish();
+    }
+  };
+
+  // 키보드: ESC 건너뛰기, →/Enter 다음(스텝4는 유료일 때만 — 무료 Enter는 완료), ← 이전(스텝2·4·5)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -228,17 +264,21 @@ export function OnboardingView({
       }
       const onBody = (e.target instanceof HTMLElement ? e.target.tagName : "BODY") === "BODY";
       if (!onBody) return;
-      if ((e.key === "ArrowRight" || e.key === "Enter") && step < 4) onNext();
-      if (e.key === "ArrowLeft" && (step === 2 || step === 4)) onBack();
+      if (e.key === "ArrowRight" || e.key === "Enter") {
+        if (step <= 3) onNext();
+        else if (step === 4) {
+          if (plan === "paid") onNext();
+          else if (e.key === "Enter") finishFromDraft();
+        }
+      }
+      if (e.key === "ArrowLeft" && (step === 2 || step === 4 || step === 5)) onBack();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [step, onNext, onBack, onSkip]);
+  }, [step, plan, onNext, onBack, onSkip, finishFromDraft]);
 
-  // 스텝4의 키 입력값을 완료 버튼이 읽을 수 있게 뷰가 보관한다
-  const [llmDraft, setLlmDraft] = useState<{ provider: LlmProvider; apiKey: string; model: string } | null>(
-    null,
-  );
+  // 요금제에 맞는 폼 초기값 — 저장값이 그룹과 같으면 그대로, 다르면 그룹 첫 프로바이더 기본값
+  const form = llmFormDefaults(plan, llmDefaults);
 
   return (
     <div
@@ -250,9 +290,9 @@ export function OnboardingView({
     >
       <div className="anim-pop-in w-[440px] max-h-full max-w-full overflow-y-auto rounded-[14px] bg-white p-6 shadow-float">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] font-bold tracking-wider text-ink-soft">STEP {step} / 4</span>
+          <span className="text-[11px] font-bold tracking-wider text-ink-soft">STEP {step} / 5</span>
           <div className="flex gap-1" aria-hidden>
-            {[1, 2, 3, 4].map((n) => (
+            {[1, 2, 3, 4, 5].map((n) => (
               <span key={n} className={`h-1.5 w-1.5 rounded-full ${n === step ? "bg-goal" : "bg-gray-200"}`} />
             ))}
           </div>
@@ -334,13 +374,58 @@ export function OnboardingView({
         )}
 
         {step === 4 && (
-          <LlmStep
-            initialProvider={llmDefaults.provider}
-            initialModel={llmDefaults.model}
-            initialKey={llmDefaults.key}
-            onTest={onTestLlm}
-            onDraftChange={setLlmDraft}
-          />
+          <div className="mt-4">
+            <h2 className="text-[17px] font-bold text-ink">더 똑똑하게 도와줄까요? (선택)</h2>
+            <p className="mt-1.5 text-[12px] leading-relaxed text-ink-soft">
+              키를 연결하면 검색어 정제와 애매한 영상의 의미 판단이 더 정확해져요
+            </p>
+            <div role="radiogroup" aria-label="모델 요금제 선택" className="mt-3 grid gap-1.5">
+              {PLAN_OPTIONS.map((opt) => (
+                <RadioCard
+                  key={opt.value}
+                  checked={plan === opt.value}
+                  onSelect={() => selectPlan(opt.value)}
+                  title={opt.title}
+                  description={opt.description}
+                />
+              ))}
+            </div>
+            {plan === "free" ? (
+              <LlmForm
+                key="free"
+                providers={FREE_PROVIDERS}
+                hint="키 없이 완료해도 모든 기능은 그대로 작동해요 — 나중에 설정에서도 연결할 수 있어요"
+                initialProvider={form.provider}
+                initialModel={form.model}
+                initialKey={form.key}
+                onTest={onTestLlm}
+                onDraftChange={setLlmDraft}
+              />
+            ) : (
+              <p className="mt-3 text-[12px] leading-relaxed text-ink-soft">
+                다음 단계에서 OpenAI·Anthropic 중 선택해 연결해요
+              </p>
+            )}
+          </div>
+        )}
+
+        {step === 5 && (
+          <div className="mt-4">
+            <h2 className="text-[17px] font-bold text-ink">유료 모델 연결</h2>
+            <p className="mt-1.5 text-[12px] leading-relaxed text-ink-soft">
+              유료 크레딧을 쓰는 키로 판정 정확도를 높여요
+            </p>
+            <LlmForm
+              key="paid"
+              providers={PAID_PROVIDERS}
+              hint="키 없이 완료해도 무방해요 — 나중에 설정에서도 연결할 수 있어요"
+              initialProvider={form.provider}
+              initialModel={form.model}
+              initialKey={form.key}
+              onTest={onTestLlm}
+              onDraftChange={setLlmDraft}
+            />
+          </div>
         )}
 
         <div className="mt-5 flex items-center justify-between gap-2">
@@ -348,34 +433,19 @@ export function OnboardingView({
             <button type="button" className={btnGhost} onClick={onSkip}>
               건너뛰기
             </button>
-          ) : step === 2 ? (
-            <button type="button" className={btnGhost} onClick={onBack}>
-              ← 이전
-            </button>
-          ) : step === 4 ? (
+          ) : step === 2 || step === 4 || step === 5 ? (
             <button type="button" className={btnGhost} onClick={onBack}>
               ← 이전
             </button>
           ) : (
             <span />
           )}
-          {step < 4 ? (
+          {step < 4 || (step === 4 && plan === "paid") ? (
             <button type="button" className={btnPrimary} onClick={onNext}>
               다음 →
             </button>
           ) : (
-            <button
-              type="button"
-              className={btnGoal}
-              onClick={() => {
-                const draft = llmDraft;
-                if (draft !== null && draft.apiKey.trim() !== "") {
-                  onFinish({ provider: draft.provider, apiKey: draft.apiKey.trim(), model: draft.model });
-                } else {
-                  onFinish();
-                }
-              }}
-            >
+            <button type="button" className={btnGoal} onClick={finishFromDraft}>
               설정 완료
             </button>
           )}
@@ -400,8 +470,8 @@ export function Onboarding({ store }: { store: TtokbaroStore }) {
         model: resolveModel(settings.llmProvider, settings.llmModel),
         key: settings.apiKeys[settings.llmProvider],
       }}
-      onNext={() => store.getState().setOnboardingStep(Math.min(4, step + 1) as 1 | 2 | 3 | 4)}
-      onBack={() => store.getState().setOnboardingStep(step === 4 ? 3 : 1)}
+      onNext={() => store.getState().setOnboardingStep(Math.min(5, step + 1) as 2 | 3 | 4 | 5)}
+      onBack={() => store.getState().setOnboardingStep(step === 5 ? 4 : step === 4 ? 3 : 1)}
       onSkip={() => store.getState().skipOnboarding()}
       onFinish={(llm) => store.getState().finishOnboarding(llm)}
       onSelectStrictness={(s) => store.getState().setOnboardingStrictness(s)}

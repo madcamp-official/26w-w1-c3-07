@@ -153,3 +153,73 @@ describe("RealDataSource — testLlmConnection (F-8·FR-008 background 경유 pi
     expect(result.message).toContain("gemini-3.5-flash-lite");
   });
 });
+
+describe("RealDataSource — showOnboardingAgain (reshow-onboarding, v0.1.5)", () => {
+  /** 스텁된 chrome.storage.local에서 값 읽기 */
+  async function readStored(key: string): Promise<unknown> {
+    const chromeStub = (globalThis as unknown as {
+      chrome: { storage: { local: { get: (k: string) => Promise<Record<string, unknown>> } } };
+    }).chrome;
+    const out = await chromeStub.storage.local.get(key);
+    return out[key];
+  }
+
+  /** reshow-onboarding을 처리하는 sendMessage 스텁 — 보낸 메시지와 응답을 검증한다 */
+  function stubReshow(response: unknown, sendMessageImpl?: () => never) {
+    stubEnv({ [STORAGE_KEYS.onboarded]: true });
+    const sent: unknown[] = [];
+    const chromeStub = (globalThis as unknown as { chrome: unknown }).chrome as {
+      runtime: { sendMessage: (msg: unknown, cb?: (r: unknown) => void) => void };
+    };
+    chromeStub.runtime.sendMessage = (msg: unknown, cb?: (r: unknown) => void) => {
+      if (sendMessageImpl !== undefined) {
+        sendMessageImpl();
+        return;
+      }
+      sent.push(msg);
+      cb?.(response);
+    };
+    return { sent };
+  }
+
+  it("background에 reshow-onboarding을 보내고 응답 { ok, openedTab }을 그대로 돌려준다", async () => {
+    const { sent } = stubReshow({ ok: true, openedTab: true });
+    const ds = createRealDataSource();
+    const result = await ds.showOnboardingAgain();
+    expect(sent).toContainEqual({ type: "reshow-onboarding" });
+    expect(result).toEqual({ ok: true, openedTab: true });
+    // 성공 경로에서는 폴백(플래그 제거)이 일어나지 않는다
+    await vi.waitFor(async () => {
+      expect(await readStored(STORAGE_KEYS.onboarded)).toBe(true);
+    });
+  });
+
+  it("기존 탭 경유 응답(openedTab: false)도 그대로 매핑한다", async () => {
+    stubReshow({ ok: true, openedTab: false });
+    const ds = createRealDataSource();
+    const result = await ds.showOnboardingAgain();
+    expect(result).toEqual({ ok: true, openedTab: false });
+  });
+
+  it("sendMessage이 예외를 던지면 폴백으로 onboarded 플래그를 지우고 { ok: true, openedTab: false }를 돌려준다", async () => {
+    stubReshow(null, () => {
+      throw new Error("확장 컨텍스트 무효");
+    });
+    const ds = createRealDataSource();
+    const result = await ds.showOnboardingAgain();
+    expect(result).toEqual({ ok: true, openedTab: false });
+    await vi.waitFor(async () => {
+      expect(await readStored(STORAGE_KEYS.onboarded)).toBeUndefined();
+    });
+  });
+
+  it("응답 모양이 계약과 다르면(null) 폴백으로 플래그를 지운다", async () => {
+    stubReshow(null);
+    const ds = createRealDataSource();
+    const result = await ds.showOnboardingAgain();
+    expect(result).toEqual({ ok: true, openedTab: false });
+    await vi.waitFor(async () => {
+      expect(await readStored(STORAGE_KEYS.onboarded)).toBeUndefined();
+    });
+  });
+});

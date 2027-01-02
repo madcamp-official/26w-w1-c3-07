@@ -4,7 +4,13 @@
  * V-3: 프로덕션 store는 최근 목적 칩 없이 시작하는지.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTtokbaroStore, type DataSourceSnapshot, type TtokbaroDataSource } from "./store";
+import {
+  createTtokbaroStore,
+  llmFormDefaults,
+  llmPlanOf,
+  type DataSourceSnapshot,
+  type TtokbaroDataSource,
+} from "./store";
 import { DEFAULT_SETTINGS, STORAGE_KEYS } from "../core/types";
 
 const idleSnapshot = (): DataSourceSnapshot => ({
@@ -37,7 +43,7 @@ function silentSource(): TtokbaroDataSource {
     resetStats: () => {},
     exportCsv: () => {},
     testLlmConnection: async () => ({ ok: true, message: "" }),
-    showOnboardingAgain: () => {},
+    showOnboardingAgain: async () => ({ ok: true, openedTab: false }),
     completeOnboarding: () => {},
     respondWarning: () => {},
   };
@@ -118,7 +124,7 @@ describe("createTtokbaroStore — 위젯 10분 숨김 저장 (F-6)", () => {
 });
 
 describe("createTtokbaroStore — 온보딩 스텝4 LLM 연결 (FR-009)", () => {
-  it("스텝은 4까지 진행할 수 있다", () => {
+  it("스텝은 5까지 진행할 수 있다", () => {
     stubChrome();
     const store = createTtokbaroStore(silentSource());
     store.getState().startOnboarding();
@@ -126,7 +132,8 @@ describe("createTtokbaroStore — 온보딩 스텝4 LLM 연결 (FR-009)", () => 
     store.getState().setOnboardingStep(2);
     store.getState().setOnboardingStep(3);
     store.getState().setOnboardingStep(4);
-    expect(store.getState().onboardingStep).toBe(4);
+    store.getState().setOnboardingStep(5);
+    expect(store.getState().onboardingStep).toBe(5);
   });
 
   it("finishOnboarding(llm) — 엄격도와 함께 프로바이더·모델·키를 저장한다", () => {
@@ -168,6 +175,35 @@ describe("createTtokbaroStore — 온보딩 스텝4 LLM 연결 (FR-009)", () => 
     store.getState().finishOnboarding();
     expect(calls).toHaveLength(1);
     expect(calls[0].llm).toBeUndefined();
+  });
+});
+
+describe("llmPlanOf·llmFormDefaults — 온보딩 스텝4 요금제 기본값", () => {
+  it("무료 프로바이더 저장 시 free 플랜이고 저장값을 그대로 쓴다", () => {
+    expect(llmPlanOf("gemini")).toBe("free");
+    expect(llmPlanOf("openrouter")).toBe("free");
+    expect(
+      llmFormDefaults("free", { provider: "openrouter", model: "", key: "or-key" }),
+    ).toEqual({ provider: "openrouter", model: "openrouter/free", key: "or-key" });
+  });
+
+  it("유료 프로바이더 저장 시 paid 플랜이고 저장값을 그대로 쓴다", () => {
+    expect(llmPlanOf("openai")).toBe("paid");
+    expect(llmPlanOf("anthropic")).toBe("paid");
+    expect(
+      llmFormDefaults("paid", { provider: "anthropic", model: "claude-sonnet-5-6", key: "sk-key" }),
+    ).toEqual({ provider: "anthropic", model: "claude-sonnet-5-6", key: "sk-key" });
+  });
+
+  it("저장 프로바이더가 플랜과 다르면 그 플랜 첫 프로바이더 기본 모델로 시작한다", () => {
+    // 유료(openai) 저장 → 무료 플랜 폼은 Gemini 기본값, 키는 비움
+    expect(
+      llmFormDefaults("free", { provider: "openai", model: "gpt-6-luna", key: "sk-key" }),
+    ).toEqual({ provider: "gemini", model: "gemini-3.5-flash-lite", key: "" });
+    // 무료(gemini) 저장 → 유료 플랜 폼은 OpenAI 기본값, 키는 비움
+    expect(
+      llmFormDefaults("paid", { provider: "gemini", model: "gemini-3.5-flash-lite", key: "g-key" }),
+    ).toEqual({ provider: "openai", model: "gpt-6-luna", key: "" });
   });
 });
 

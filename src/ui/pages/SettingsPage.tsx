@@ -2,7 +2,7 @@
  * S6 설정 — 3탭: 일반 / 경고·허용목록 / 데이터·고급 (FR-006).
  * 변경은 즉시 반영(updateSettings). API 키는 마스킹 입력 + 연결 테스트.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { LLM_PROVIDERS, providerInfo, resolveModel } from "../../core/llm";
 import type { LlmProvider } from "../../core/types";
@@ -19,11 +19,14 @@ import {
   inputBase,
   selectBase,
 } from "../components/controls";
-import { strictnessToLevels } from "../store";
+import { strictnessToLevels, type LlmPlan } from "../store";
 import type { ConnectionTestResult, TtokbaroStore } from "../store";
 import type { Settings, Strictness } from "../../core/types";
 
 type SettingsTab = "general" | "warning" | "data";
+
+/** [온보딩 다시 보기] 결과 토스트 자동 닫힘 지연 */
+const RESHOW_NOTICE_MS = 6000;
 
 const STRICTNESS_CARDS: Array<{ value: Strictness; title: string; description: string }> = [
   { value: "basic", title: "기본 — 토스트 알림만", description: "관련 없는 영상 감지 시 부드러운 토스트만 띄워요" },
@@ -194,6 +197,38 @@ function DataTab({ store }: { store: TtokbaroStore }) {
   const model = resolveModel(provider, settings.llmModel);
   const keyDraft = keyDrafts[provider] ?? settings.apiKeys[provider];
 
+  // LLM 요금제 그룹(무료|유료) — 저장 프로바이더 그룹으로 초기화하고 외부 변경(온보딩 등)도 따라간다
+  const providerGroup: LlmPlan = info.free ? "free" : "paid";
+  const [group, setGroup] = useState<LlmPlan>(providerGroup);
+  useEffect(() => setGroup(providerGroup), [providerGroup]);
+  const groupProviders = LLM_PROVIDERS.filter((p) => p.free === (group === "free"));
+
+  /** 요금제 전환 — 해당 그룹의 첫 프로바이더 + 기본 모델을 즉시 저장한다 */
+  const switchGroup = (next: LlmPlan) => {
+    if (next === group) return;
+    setTestResult(null);
+    const first = LLM_PROVIDERS.find((p) => p.free === (next === "free"));
+    if (first !== undefined) update({ llmProvider: first.id, llmModel: first.defaultModel });
+  };
+
+  // [온보딩 다시 보기] — 결과를 인라인 토스트로 알리고 6초 뒤 닫는다
+  const [reshowNotice, setReshowNotice] = useState<string | null>(null);
+  const reshowTimerRef = useRef(0);
+  useEffect(() => () => window.clearTimeout(reshowTimerRef.current), []);
+  const handleReshow = () => {
+    void showOnboardingAgain().then((result) => {
+      setReshowNotice(
+        !result.ok
+          ? "다시 시도해 주세요"
+          : result.openedTab
+            ? "유튜브 홈을 새 탭으로 열고 온보딩을 시작했어요"
+            : "유튜브 탭에서 온보딩을 다시 열었어요",
+      );
+      window.clearTimeout(reshowTimerRef.current);
+      reshowTimerRef.current = window.setTimeout(() => setReshowNotice(null), RESHOW_NOTICE_MS);
+    });
+  };
+
   const runTest = async () => {
     setTesting(true);
     setTestResult(null);
@@ -214,10 +249,18 @@ function DataTab({ store }: { store: TtokbaroStore }) {
           </button>
         </div>
         <div className="mt-4 border-t border-line pt-4">
-          <button type="button" className={btnGhost} onClick={showOnboardingAgain}>
+          <button type="button" className={btnGhost} onClick={handleReshow}>
             온보딩 다시 보기
           </button>
-          <p className="mt-1.5 text-[12px] text-ink-soft">유튜브 다음 방문 시 다시 표시돼요</p>
+          <p className="mt-1.5 text-[12px] text-ink-soft">유튜브 탭이 앞으로 열리고 온보딩이 떠요</p>
+          {reshowNotice !== null && (
+            <p
+              role="status"
+              className={`mt-1 text-[12px] font-semibold ${reshowNotice === "다시 시도해 주세요" ? "text-drift-deep" : "text-ongoal-deep"}`}
+            >
+              {reshowNotice}
+            </p>
+          )}
         </div>
       </SectionCard>
 
@@ -226,6 +269,30 @@ function DataTab({ store }: { store: TtokbaroStore }) {
         description="키워드 비교를 넘어 의미 수준에서 목적–영상 관련도와 검색어 목적 정제를 판단해요"
       >
         <div className="space-y-3">
+          <div role="radiogroup" aria-label="모델 요금제" className="flex w-fit gap-1 rounded-xl bg-black/5 p-1">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={group === "free"}
+              onClick={() => switchGroup("free")}
+              className={`rounded-lg px-3.5 py-1.5 text-[13px] font-semibold transition-colors duration-150 ${
+                group === "free" ? "bg-white text-ink shadow-card" : "text-ink-soft hover:text-ink"
+              }`}
+            >
+              무료 모델
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={group === "paid"}
+              onClick={() => switchGroup("paid")}
+              className={`rounded-lg px-3.5 py-1.5 text-[13px] font-semibold transition-colors duration-150 ${
+                group === "paid" ? "bg-white text-ink shadow-card" : "text-ink-soft hover:text-ink"
+              }`}
+            >
+              유료 모델
+            </button>
+          </div>
           <div className="grid grid-cols-2 gap-2">
             <label className="block">
               <span className="mb-1 block text-[12px] font-semibold text-ink-soft">프로바이더</span>
@@ -234,14 +301,15 @@ function DataTab({ store }: { store: TtokbaroStore }) {
                 value={provider}
                 onChange={(e) => {
                   setTestResult(null);
-                  update({ llmProvider: e.target.value as LlmProvider });
+                  // 같은 그룹 내 전환도 모델을 해당 프로바이더 기본값으로 맞춘다 (다른 그룹 모델 ID 잔존 방지)
+                  const next = e.target.value as LlmProvider;
+                  update({ llmProvider: next, llmModel: providerInfo(next).defaultModel });
                 }}
                 className={selectBase}
               >
-                {LLM_PROVIDERS.map((p) => (
+                {groupProviders.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.label}
-                    {p.free ? " · 무료 모델" : " · 유료"}
                   </option>
                 ))}
               </select>

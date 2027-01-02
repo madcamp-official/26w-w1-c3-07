@@ -34,6 +34,7 @@ import {
   strictnessToLevels,
   type ConnectionTestResult,
   type DataSourceSnapshot,
+  type ReshowOnboardingResult,
   type TtokbaroDataSource,
   type UiEvent,
 } from "./store";
@@ -442,9 +443,28 @@ export function createRealDataSource(): TtokbaroDataSource & RealDataSourceExtra
       }
     },
 
-    showOnboardingAgain() {
-      // 플래그 해제 → chrome.storage.onChanged가 request-onboarding UiEvent를 발화한다
-      void chrome.storage.local.remove(STORAGE_KEYS.onboarded).catch(() => {});
+    async showOnboardingAgain(): Promise<ReshowOnboardingResult> {
+      // background가 유튜브 탭을 앞으로 내세우거나(없으면 홈을 새 탭으로 열고) 플래그를 해제한다 (v0.1.5)
+      try {
+        const response = await sendRuntimeMessage({ type: "reshow-onboarding" });
+        const result = response as { ok?: unknown; openedTab?: unknown } | null;
+        if (
+          result !== null &&
+          typeof result.ok === "boolean" &&
+          typeof result.openedTab === "boolean"
+        ) {
+          return { ok: result.ok, openedTab: result.openedTab };
+        }
+      } catch {
+        // background 응답 실패 — 폴백으로 진행
+      }
+      // 폴백: 플래그 해제 → chrome.storage.onChanged가 request-onboarding UiEvent를 발화한다 (기존 동작)
+      try {
+        await chrome.storage.local.remove(STORAGE_KEYS.onboarded);
+      } catch {
+        // chrome API 부재 — 무시
+      }
+      return { ok: true, openedTab: false };
     },
 
     completeOnboarding(strictness: Strictness, llm?: { provider: LlmProvider; apiKey: string; model?: string }) {
