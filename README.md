@@ -265,7 +265,7 @@ erDiagram
 - **[온보딩 다시 보기] 피드백 픽스** — 유튜브 탭을 앞으로 내세워 온보딩을 다시 열고(없으면 홈 신규 탭) 옵션 페이지에 결과 토스트 표시 (FR-006)
 - **기능 추가** — 온보딩 5스텝(모델 선택: 무료 기본·키 없이 완료 기본값 / 유료 연결, FR-007/FR-009), 설정 무료/유료 세그먼트(FR-006), 홈 목적 물음 pill(FR-013 신규)
 - 스펙: `specs/changes/005--feedback-4/`
-- **시연 영상:** v0.1.5 — 메인 `demo/v0.1.5/s1/demo-raw.mp4`(3:00) + 자막본 `demo/v0.1.5/s1/demo-captioned.mp4`·`captions.srt` / 쇼츠 `demo/v0.1.5/s2/`는 녹화 중 `_(녹화 후 확정)_`
+- **시연 영상:** v0.1.5 — 메인 `demo/v0.1.5/s1/demo-raw.mp4`(2:59.8) + 쇼츠 `demo/v0.1.5/s2/demo-raw.mp4`(0:59.5) / 각 자막본 `demo-captioned.mp4`·자막 `captions.srt` 첨부, 포스터 `demo/scenarios/s{1,2}/assets/poster-v0.1.5.jpg`
 
 ### v0.1.4 변경 이력 (feedback-3)
 

@@ -17,6 +17,6 @@
 - [x] 게이트 통과 (tsc strict · vitest 전체 · vite build)
 - [x] E2E 재현 (v0.1.4 기준 — `docs/testing/.f4-repro-report.md`: R1 유령 세션·게이지 3색 / R2 L3 새로고침 후 경고 정지(SW 재시작 컨트롤) / R3 면제 채널 부합 시간 증가·L3→L2 약화 / R4 다시 보기 무피드백 — 4건 전부 재현, 스크린샷 22장)
 - [x] E2E 검증 (v0.1.5 — `docs/testing/.f4-verify-report.md`: V1~V10 전부 PASS, 스크린샷 29장. 검증 중 발견한 신규 경미 버그 2건([검색으로 정하기] 포커스 실패 — 신형 yt-searchbox 마크업 / [온보딩 다시 보기]가 유튜브 탭이 있어도 새 탭 개방 — tabs.query url 권한)는 같은 라운드에서 수정 → searchInput.ts 세대별 폴백·콘텐츠 포트 sender.tab 기반 대상 선택(+단위 테스트 5개), 데모 녹화에서 재확인)
-- [ ] 시연영상 v0.1.5 — s1(메인)+s2(쇼츠) 재녹화 + 자막본 (demo/v0.1.5/, v0.1.5 녹화 플레이북 적용)
-- [ ] README 시연 영상 링크 확정 (현재 `_(녹화 후 확정)_` 플레이스홀더)
-- [ ] 문서 PDF 재빌드 (02·03·04 — cd docs && ./build.sh)
+- [x] 시연영상 v0.1.5 — s1 메인 179.83초(5,395프레임) + s2 쇼츠 59.53초(1,786프레임), 각 자막본(filmcraft-cli Subtitle 번아웃)·captions.srt·포스터 — 오프닝(온보딩 5스텝·홈 목적 물음)은 실시간 페이싱 재녹화 후 스플라이스, FIX ①② 녹화 중 재확인 — docs/testing/.demo-record-report.md·.demo-shorts-report.md v0.1.5판
+- [x] README 시연 영상 링크 확정 (v0.1.5 변경 이력 섹션)
+- [x] 문서 PDF 재빌드 (02·03·04 — cd docs && ./build.sh)
