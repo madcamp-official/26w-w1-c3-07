@@ -1,0 +1,22 @@
+# 변경 #005 — 작업 목록
+
+- [x] A1 세션 정의 변경(FR-005) — touch가 활동만으로 세션을 열지 않고 setGoal(검색 자동·직접 입력) 시점에 openSession, 이전 시청 시간 미소급 (session.ts)
+- [x] A2 no-goal phase 브로드캐스트 — 세션 없이 시청 중이면 phase "no-goal"(watchingNoGoal), watch-tick은 세션·일간 3색 미집계 (session.ts buildState/onWatchTick)
+- [x] A3 채널명 정규화 — normalizeChannelName에 앞의 "@" 제거 추가(허용 채널·면제 매칭 공통) (relevance.ts)
+- [x] A4 시청 시간 즉시 집계 — content tickWatch가 URL 영상 ID 기준으로 재생 즉시 watch-tick 발송(신호 수집 지연과 분리), 판정은 기존 소급 귀속 유지 (content/index.ts)
+- [x] A5 캐시 우선 — refineWithLlm에서 캐시 조회를 needsLlm 판단 앞으로(맥락 신호 없는 이탈도 캐시 히트 시 사용, API 미호출·예산 미소비) (session.ts)
+- [x] A6 목적 변경 즉시 재판정 — setGoal 시 현재 영상 reassessCurrentVideo (session.ts)
+- [x] A7 면제 채널 = 경고만 억제 + 포트 단위 일시정지 — onVideoChanged의 면제 채널 score 100/on-goal 단락 삭제(엔진 판정·nonGoalStreak·시간 귀속 유지, 경고 표시만 억제·이탈 이벤트 warningLevel null) + pause-toggle을 포트별 추적해 disconnect 시 해제 (session.ts)
+- [x] B1 위젯 목적 없음 상태 — "목적 없음" 카드(회색 게이지·"—"·타이머 미표시·힌트·[목적 설정하기]), "목적 없음 — 눌러서 설정" pill 유지
+- [x] B2 온보딩 5스텝 — STEP4 모델 선택(무료 기본 선택/유료 2카드 + 무료 폼: Gemini·OpenRouter·키·연결 테스트·발급 링크, 키 없이 완료 기본값), STEP5 유료 연결, 키보드(ESC·←/→·Enter 규칙)
+- [x] B3 설정 — LLM "무료 모델 | 유료 모델" 세그먼트(그룹 필터·전환 시 첫 프로바이더+기본 모델) + [온보딩 다시 보기] background reshow-onboarding(유튜브 탭 전환·플래그 해제) + 옵션 토스트
+- [x] B4 홈 목적 물음 pill — 홈(/) 도착·목적 없음 시 표시, [검색으로 정하기]/[직접 입력]/[닫기], 홈 방문마다 1회(탭 내 메모리), 온보딩·경고·일시정지 중 숨김
+- [x] 테스트 — 세션 정의·no-goal 집계·면제 억제·포트 일시정지·채널 정규화·캐시 우선·즉시 집계·재판정 + 검색창 폴백·온보딩 대상 탭 선택 — 227개 통과(신규 41개, verification.md 목록)
+- [x] 버전 v0.1.5 (package.json + manifest)
+- [x] 문서 — FR-001/003/004/005/006/007/009 보강 + FR-013 신규·추적표(docs/02), 03(S1 5스텝·S2 목적 없음 상태·S-2′ 홈 목적 물음·S6 세그먼트·다시 보기 토스트), 04(항목 2·11 수정 + 23~27 신규), README(FR 표 v0.1.5 요약 + FR-013 행 + v0.1.5 변경 이력 + 서비스 URL), demo/scenarios/s1·s2 README(시나리오 갱신 + v0.1.5 녹화 플레이북), docs/testing/.f4-feedback.md, specs/changes/005
+- [x] 게이트 통과 (tsc strict · vitest 전체 · vite build)
+- [x] E2E 재현 (v0.1.4 기준 — `docs/testing/.f4-repro-report.md`: R1 유령 세션·게이지 3색 / R2 L3 새로고침 후 경고 정지(SW 재시작 컨트롤) / R3 면제 채널 부합 시간 증가·L3→L2 약화 / R4 다시 보기 무피드백 — 4건 전부 재현, 스크린샷 22장)
+- [x] E2E 검증 (v0.1.5 — `docs/testing/.f4-verify-report.md`: V1~V10 전부 PASS, 스크린샷 29장. 검증 중 발견한 신규 경미 버그 2건([검색으로 정하기] 포커스 실패 — 신형 yt-searchbox 마크업 / [온보딩 다시 보기]가 유튜브 탭이 있어도 새 탭 개방 — tabs.query url 권한)는 같은 라운드에서 수정 → searchInput.ts 세대별 폴백·콘텐츠 포트 sender.tab 기반 대상 선택(+단위 테스트 5개), 데모 녹화에서 재확인)
+- [ ] 시연영상 v0.1.5 — s1(메인)+s2(쇼츠) 재녹화 + 자막본 (demo/v0.1.5/, v0.1.5 녹화 플레이북 적용)
+- [ ] README 시연 영상 링크 확정 (현재 `_(녹화 후 확정)_` 플레이스홀더)
+- [ ] 문서 PDF 재빌드 (02·03·04 — cd docs && ./build.sh)
