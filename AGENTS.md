@@ -61,7 +61,7 @@ cd docs && ./build.sh        # 문서 PDF 재빌드 (pandoc+mermaid+tectonic+rsv
 
 - ego-browser에는 녹화 API가 없다(473행 help() 전수 확인). 검증된 방법: **CDP `Page.startScreencast`** (JPEG 프레임 → ffmpeg H.264 조립) — OS UI 노출이 없어 깔끔함.
 - 폴백: macOS `screencapture -v`(TCC 권한 확인 필요) 또는 OpenScreen.
-- 자막 버전은 **filmcraft-cli**. 산출물은 `repo/demo/` (원본은 편집 없이 보존, 100MB/파일 GitHub 한도 준수).
+- 자막 버전은 **filmcraft-cli**. 산출물은 `repo/demo/`에 정리 — `scenarios/s[n]/README.md`(시나리오 정의·녹화 플레이북·버전별 기록, 선택 assets/) + `v[n].[n].[n]/s[n]/demo-raw.mp4·demo-captioned.mp4·captions.srt` (s1=메인 롱폼, s2=쇼츠. 원본은 편집 없이 보존, 100MB/파일 GitHub 한도 준수).
 
 ## Git·보안
 

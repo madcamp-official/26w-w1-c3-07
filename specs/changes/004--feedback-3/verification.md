@@ -41,5 +41,5 @@
 
 ## 시연 영상 (v0.1.4)
 
-- 메인 `demo/demo-raw-v0.1.4.mp4` + 쇼츠 `demo/demo-shorts-raw-v0.1.4.mp4` — 녹화 상세는 `docs/testing/.demo-record-report.md`·`.demo-shorts-report.md` (v0.1.4판으로 갱신)
+- 메인 `demo/v0.1.4/s1/demo-raw.mp4` + 쇼츠 `demo/v0.1.4/s2/demo-raw.mp4` — 녹화 상세는 `docs/testing/.demo-record-report.md`·`.demo-shorts-report.md` (v0.1.4판으로 갱신)
 - 자막본: filmcraft-cli Subtitle 번아웃 (Apple SD Gothic Neo Bold 28px, 하단 안전 영역)

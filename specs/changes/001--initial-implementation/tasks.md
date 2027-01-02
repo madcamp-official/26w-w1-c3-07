@@ -54,8 +54,8 @@
 
 ## 8. 시연·릴리스 v0.1.1
 
-- [x] CDP Page.startScreencast 녹화(111초 1080p) → `demo/demo-raw.mp4` (원본 보존)
-- [x] filmcraft-cli 자막본 `demo/demo-captioned.mp4` + `demo/captions.txt`
+- [x] CDP Page.startScreencast 녹화(111초 1080p) → `demo/v0.1.0/s1/demo-raw.mp4` (원본 보존)
+- [x] filmcraft-cli 자막본 `demo/v0.1.0/s1/demo-captioned.mp4` + `demo/v0.1.0/s1/captions.srt`
 - [x] v0.1.1 bump → zip → 태그 → Release (zip + 영상 2종 첨부)
 
 ## 보류 (의도적)

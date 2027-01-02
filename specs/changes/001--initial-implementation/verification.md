@@ -29,8 +29,8 @@
 ## 4. 시연 (릴리스 증빙)
 
 - CDP `Page.startScreencast` 녹색(10fps JPEG → ffmpeg H.264) — OS UI·알림 미노출
-- `demo/demo-raw.mp4`: 111.2초, 1920×1080, 30fps, 5.6MB (무편집 원본)
-- `demo/demo-captioned.mp4`: 8.0MB, filmcraft-cli 자막 트랙 (`demo/captions.txt` 타임라인)
+- `demo/v0.1.0/s1/demo-raw.mp4`: 111.2초, 1920×1080, 30fps, 5.6MB (무편집 원본)
+- `demo/v0.1.0/s1/demo-captioned.mp4`: 8.0MB, filmcraft-cli 자막 트랙 (`demo/v0.1.0/s1/captions.srt` 타임라인)
 - 시연 흐름: 온보딩 3스텝 → 장황 검색어 LLM 정제 → 부합 시청(게이지 100%) → 무관 영상 L1 → L2 목적 교체 → 팝업(이탈 2회·부합 42%) → 주간 리포트·CSV → Gemini 연결 성공
 
 ## 5. 릴리스

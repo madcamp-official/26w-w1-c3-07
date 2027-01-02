@@ -263,7 +263,7 @@ erDiagram
 - **L1·L2·L3 사용 체크박스 실제 반영** — 꺼진 레벨의 경고 미표시(이탈 로그는 유지) (FR-004, Notion #4)
 - **폴백 목적문 원문 보존** — 조사 제거로 "호랑이"→"호랑" 왜곡 방지 (FR-002, Notion #1)
 - 스펙: `specs/changes/004--feedback-3/`
-- **시연 영상:** v0.1.4 — 메인 `demo/demo-raw-v0.1.4.mp4` + 쇼츠 `demo/demo-shorts-raw-v0.1.4.mp4` / 각 자막본 첨부 (릴리스 v0.1.4)
+- **시연 영상:** v0.1.4 — 메인 `demo/v0.1.4/s1/demo-raw.mp4` + 쇼츠 `demo/v0.1.4/s2/demo-raw.mp4` / 각 자막본·자막(captions.srt) 첨부 (릴리스 v0.1.4)
 
 ### v0.1.3 변경 이력 (feedback-2)
 
@@ -276,7 +276,7 @@ erDiagram
 - **[리포트 보기] 차단 픽스** — background 탭 생성 위임
 - **온보딩 프로바이더 그리드 정렬** — 타이틀·무료 배지 동일 줄·상단 좌측 (FR-009)
 - 스펙: `specs/changes/003--feedback-2/`
-- **시연 영상:** v0.1.3 — 메인 `demo/demo-raw-v0.1.3.mp4`(123초, 엄격·L3) + 쇼츠 `demo/demo-shorts-raw-v0.1.3.mp4`(54초) / 각 자막본 첨부 (릴리스 v0.1.3)
+- **시연 영상:** v0.1.3 — 메인 `demo/v0.1.3/s1/demo-raw.mp4`(123초, 엄격·L3) + 쇼츠 `demo/v0.1.3/s2/demo-raw.mp4`(54초) / 각 자막본·자막(captions.srt) 첨부 (릴리스 v0.1.3)
 
 ### 실행 방법
 
