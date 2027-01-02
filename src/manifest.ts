@@ -4,7 +4,7 @@ export default defineManifest({
   manifest_version: 3,
   name: "똑바로 — YouTube 목적 지킴이",
   short_name: "똑바로",
-  version: "0.1.4",
+  version: "0.1.5",
   description:
     "유튜브에 들어온 이유를 잊지 않게 띄워주고, 목적에서 벗어나면 부엉이가 단계적으로 경고합니다.",
   permissions: ["storage"],
