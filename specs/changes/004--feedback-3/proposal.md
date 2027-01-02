@@ -1,7 +1,7 @@
 # 변경 #004 — feedback-3 반영 (세션 종료 초기화·게이지 소급 귀속·폴백 목적 왜곡·경고 체크박스)
 
 - 상태: 구현 중 (v0.1.4)
-- 입력: v0.1.3 사용 후 피드백 (`feedbacks/feedback-3.md` + Notion 버그 리스트 6건 — ego-browser 조회, `.tmp/notion-buglist.md`)
+- 입력: v0.1.3 사용 후 피드백 (`feedbacks/feedback-3.md` + Notion 버그 리스트 6건 — ego-browser 조회, `docs/testing/.f3-notion-buglist.md`)
 
 ## 배경 (접수 순)
 

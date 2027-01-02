@@ -17,4 +17,4 @@
 - [x] 시연영상 v0.1.4 — 메인(113.47s)+쇼츠(51.77s), 각 자막본(filmcraft-cli Subtitle 번아웃) — docs/testing/.demo-record-report.md·.demo-shorts-report.md v0.1.4판
 - [x] README v0.1.4 변경 이력·데모 링크
 - [x] 문서 PDF 재빌드 (02 기능명세서 — v0.1.4 보강 반영)
-- [x] 쇼츠 채널 가시성 회귀 픽스 + E2E PASS(쇼츠 경고 실채널 기록 — .tmp/shorts-fix-check.md, docs/testing/.f3-verify-report.md 부록)
+- [x] 쇼츠 채널 가시성 회귀 픽스 + E2E PASS(쇼츠 경고 실채널 기록 — docs/testing/.f3-shorts-visibility-check.md, docs/testing/.f3-verify-report.md 부록)
