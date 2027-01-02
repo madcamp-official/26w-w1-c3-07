@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assessRelevance, bandOf, dedupeChannelName } from "./relevance";
+import { assessRelevance, bandOf, dedupeChannelName, normalizeChannelName } from "./relevance";
 import type { Goal, VideoSignal } from "./types";
 
 const goal: Goal = { text: "react tutorial", source: "auto-search-raw", createdAt: 0 };
@@ -142,6 +142,18 @@ describe("assessRelevance", () => {
     expect(result.reasons[0]).toContain("허용 채널");
   });
 
+  it("허용 채널 비교는 @ 핸들 표기를 정규화해서 맞춘다 (v0.1.5 — 쇼츠 채널 바)", () => {
+    // 쇼츠는 채널 바에 "@3blue1brown" 핸들 표기를 내보낸다 — 접두 차이로 놓치면 부합 영상에 경고가 떴다
+    const result = assessRelevance(
+      signal({ videoId: "v7b", title: "고양이", channel: "@3blue1brown" }),
+      goal,
+      noAction,
+      ["3blue1brown"],
+    );
+    expect(result.score).toBe(100);
+    expect(result.band).toBe("on-goal");
+  });
+
   it("fail-open: 목적 토큰이 비면 부합 취급", () => {
     const emptyish: Goal = { text: "뭐", source: "manual", createdAt: 0 };
     const result = assessRelevance(
@@ -167,6 +179,22 @@ describe("bandOf", () => {
     expect(bandOf(54)).toBe("borderline");
     expect(bandOf(35)).toBe("borderline");
     expect(bandOf(34)).toBe("drift");
+  });
+});
+
+// ---------- 채널 이름 정규화 (v0.1.5 — "@" 핸들 접두 제거) ----------
+
+describe("normalizeChannelName (v0.1.5)", () => {
+  it("@ 접두를 떼고 소문자·공백 정리를 한다", () => {
+    expect(normalizeChannelName("@3Blue1Brown")).toBe("3blue1brown");
+    expect(normalizeChannelName("@3blue1brown")).toBe("3blue1brown");
+    expect(normalizeChannelName("  Code   Factory ")).toBe("code factory");
+    expect(normalizeChannelName("")).toBe("");
+  });
+
+  it("허용 채널·면제 키가 같은 정규화를 공유한다(같은 이름 하나의 철자)", () => {
+    // 쇼츠 채널 바 핸들과 설정의 일반 표기가 같은 키로 만나야 면제가 동작한다
+    expect(normalizeChannelName("@노마드 코더")).toBe(normalizeChannelName("노마드 코더"));
   });
 });
 

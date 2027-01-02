@@ -35,9 +35,11 @@ export interface ActionSignals {
   freshSearch: boolean;
 }
 
-/** 채널 비교용 정규화(소문자·공백 정리) — 허용 채널·면제 채널 공용 */
+/** 채널 비교용 정규화 — "@" 핸들 접두 제거·소문자·공백 정리 (허용 채널·면제 채널 공용).
+ *  쇼츠 채널 바는 "@3blue1brown" 핸들 표기를 내보낸다: 접두를 남기면 허용 채널·[계속 보기] 면제가
+ *  같은 채널에도 맞지 않아 부합 영상에 이탈 경고가 떴다(v0.1.5, feedback-4 재현 B'). */
 export function normalizeChannelName(channel: string): string {
-  return channel.trim().toLowerCase().replace(/\s+/g, " ");
+  return channel.trim().replace(/^@+/, "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 /**

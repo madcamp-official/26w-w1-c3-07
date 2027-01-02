@@ -22,6 +22,7 @@ import { createRealDataSource, type RealDataSourceExtras } from "../ui/realDataS
 import { createTtokbaroStore, type PlayerRect, type TtokbaroStore } from "../ui/store";
 import type { TtokbaroDataSource } from "../ui/store";
 import { mountOverlays } from "./ui/mount";
+import { parseVideoId, resolveWatchTickVideoId } from "./watchTick";
 import { dedupeChannelName } from "../core/relevance";
 import type {
   DriftAssessment,
@@ -64,18 +65,7 @@ const RECOMMEND_SELECTOR = [
   ".ytp-endscreen-content",
 ].join(", ");
 
-// ---------- URL 파싱 ----------
-
-function parseVideoId(url: string): string | null {
-  try {
-    const u = new URL(url);
-    if (u.pathname === "/watch") return u.searchParams.get("v");
-    const shorts = u.pathname.match(/^\/shorts\/([\w-]+)/);
-    return shorts?.[1] ?? null;
-  } catch {
-    return null;
-  }
-}
+// ---------- URL 파싱 (영상 id 파서는 watchTick.ts — A6에서 watch-tick과 공유) ----------
 
 /** /results?search_query= — null이면 검색 결과 페이지가 아니다 */
 function parseSearchQuery(url: string): string | null {
@@ -358,17 +348,18 @@ function emitVideoChanged(signal: VideoSignal, wasOnWatch: boolean): void {
 
 function tickWatch(): void {
   updatePlayerRect();
-  if (currentVideoId === null) return;
+  // v0.1.5(A6) — 시청 집계는 신호 수집 성공과 무관하다: URL에서 영상 id를 직접 읽고,
+  // 파싱 실패 시에만 수집값으로 폴백한다. 쇼츠처럼 제목 수집이 늦어도 재생 시작과 함께
+  // 시청 시간이 쌓인다(band는 판정 도착 전까지 null — background pending/settle로 소급 귀속).
+  const videoId = resolveWatchTickVideoId(window.location.href, currentVideoId);
+  if (videoId === null) return;
   if (document.visibilityState !== "visible") return; // 백그라운드 탭은 시청으로 세지 않는다
   if (isAdPlaying()) return; // v0.1.4 — 광고 시청은 목적 시청도 이탈도 아니다 — 집계 보류
   const video = activeVideoElement();
   if (video === null || video.paused || video.ended) return;
-  dataSource.sendContentMessage({
-    type: "watch-tick",
-    videoId: currentVideoId,
-    band: currentAssessment?.band ?? null,
-    ms: 1000,
-  });
+  // URL 기준 id가 아직 신호 수집 전이면 기존 판정은 이전 영상 것 — band를 대기(null)로 둔다
+  const band = videoId === currentVideoId ? (currentAssessment?.band ?? null) : null;
+  dataSource.sendContentMessage({ type: "watch-tick", videoId, band, ms: 1000 });
 }
 
 function updatePlayerRect(): void {
@@ -439,6 +430,34 @@ store.subscribe((state) => {
       // 재개 실패 — 게이트 해제 자체는 유지
     }
   }
+});
+
+// ---------- 목적 변경 → 현재 영상 재판정 (v0.1.5, feedback-4 후속) ----------
+
+/**
+ * 화면의 현재 영상을 지금 목적으로 다시 판정한다 — video-changed를 재발송해 background가
+ * 새 목적 기준 판정을 내리게 하고, 대기 중이던 시청 틱은 새 band로 소급 귀속된다.
+ * 목적 설정은 사용자 명시 경로이므로 스테일 제목 방어(재시도)를 우회해 즉시 수집한다.
+ */
+function reassessCurrentVideo(): void {
+  if (currentVideoId === null) return; // 화면에 영상이 없으면 재판정 대상도 없다
+  try {
+    const signal = collectVideoSignal(currentVideoId, true);
+    if (signal === null) return; // fail-open — 수집 실패 시 재판정 보류
+    emitVideoChanged(signal, false); // 내비게이션이 아니므로 autoplay 신호는 없다
+  } catch {
+    // 재판정은 부가 기능 — 실패해도 시청 흐름을 해치지 않는다(fail-open)
+  }
+}
+
+/** 마지막으로 본 목적 문구 — snapshot.state.goal.text 변경 감지용 (null = 목적 없음) */
+let lastSeenGoalText = store.getState().snapshot.state.goal?.text ?? null;
+
+store.subscribe((state) => {
+  const goalText = state.snapshot.state.goal?.text ?? null;
+  if (goalText === lastSeenGoalText) return;
+  lastSeenGoalText = goalText;
+  if (goalText !== null) reassessCurrentVideo();
 });
 
 // ---------- 행동 신호: 클릭 체인 ----------
