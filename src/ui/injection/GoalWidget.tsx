@@ -140,7 +140,8 @@ export interface GoalWidgetViewProps {
   elapsedMs: number;
   onGoalMs: number;
   driftCount: number;
-  onGoalRatio: number;
+  /** 부합률 0~1 — 목적이 없으면 null ("—"로 표시) */
+  onGoalRatio: number | null;
   split: BandSplit;
   playerRect: PlayerRect | null;
   recentGoals: string[];
@@ -273,39 +274,56 @@ export function GoalWidgetView(props: GoalWidgetViewProps) {
         >
           <LogoMark size={22} />
           <span className="text-[11px] font-bold tracking-wide text-ink-soft">지금의 목적</span>
-          <span className="ml-auto rounded-full bg-goal/20 px-1.5 py-0.5 text-[10px] font-semibold text-borderline-deep">
-            {props.goalSource ? sourceBadge[props.goalSource] : "출처 없음"}
-          </span>
+          {/* 목적 없음(세션 전)에는 출처 배지를 숨긴다 */}
+          {props.goalText !== null && props.goalSource !== null && (
+            <span className="ml-auto rounded-full bg-goal/20 px-1.5 py-0.5 text-[10px] font-semibold text-borderline-deep">
+              {sourceBadge[props.goalSource]}
+            </span>
+          )}
         </div>
         <p className="text-[14px] font-bold leading-snug text-ink" title={props.goalText ? `${props.goalText} — ${props.goalSource ? sourceLabel[props.goalSource] : ""}` : undefined}>
           {props.goalText ?? "목적 없음"}
         </p>
-        <dl className="mt-2.5 space-y-1 text-[12px]">
-          <div className="flex justify-between">
-            <dt className="text-ink-soft">세션 경과</dt>
-            <dd className="font-semibold tabular-nums text-ink">{fmtElapsed(props.elapsedMs)}</dd>
-          </div>
-          <div className="flex justify-between">
-            <dt className="text-ink-soft">목적 부합 · 이탈</dt>
-            <dd className="font-semibold tabular-nums text-ongoal-deep">
-              {fmtDuration(props.onGoalMs)} · {props.driftCount}회
-            </dd>
-          </div>
-        </dl>
+        {props.goalText === null ? (
+          <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">목적을 설정하면 세션이 시작돼요</p>
+        ) : (
+          <dl className="mt-2.5 space-y-1 text-[12px]">
+            <div className="flex justify-between">
+              <dt className="text-ink-soft">세션 경과</dt>
+              <dd className="font-semibold tabular-nums text-ink">{fmtElapsed(props.elapsedMs)}</dd>
+            </div>
+            <div className="flex justify-between">
+              <dt className="text-ink-soft">목적 부합 · 이탈</dt>
+              <dd className="font-semibold tabular-nums text-ongoal-deep">
+                {fmtDuration(props.onGoalMs)} · {props.driftCount}회
+              </dd>
+            </div>
+          </dl>
+        )}
         <div className="mt-2.5">
           <div className="flex items-center justify-between text-[11px] font-semibold">
             <span className="text-ink-soft">부합률 게이지</span>
-            <span className="tabular-nums text-ink">{fmtPercent(props.onGoalRatio)}</span>
+            <span className="tabular-nums text-ink">
+              {props.onGoalRatio === null ? "—" : fmtPercent(props.onGoalRatio)}
+            </span>
           </div>
           <BandStackBar split={props.split} height={6} className="mt-1" />
         </div>
         <div className="mt-3 flex gap-1.5">
-          <button type="button" className={`${btnGhost} flex-1 py-1.5 text-[12px]`} onClick={props.onEditStart}>
-            목적 변경
-          </button>
-          <button type="button" className={`${btnGhostDanger} flex-1 py-1.5 text-[12px]`} onClick={props.onEndSession}>
-            세션 종료
-          </button>
+          {props.goalText === null ? (
+            <button type="button" className={`${btnGoal} flex-1 py-1.5 text-[12px]`} onClick={props.onEditStart}>
+              목적 설정하기
+            </button>
+          ) : (
+            <>
+              <button type="button" className={`${btnGhost} flex-1 py-1.5 text-[12px]`} onClick={props.onEditStart}>
+                목적 변경
+              </button>
+              <button type="button" className={`${btnGhostDanger} flex-1 py-1.5 text-[12px]`} onClick={props.onEndSession}>
+                세션 종료
+              </button>
+            </>
+          )}
         </div>
         {props.paused && (
           <div className="absolute inset-0 flex items-center justify-center rounded-[14px] bg-white/70">
@@ -483,8 +501,12 @@ export function GoalWidget({ store }: { store: TtokbaroStore }) {
       elapsedMs={stats.watchMs}
       onGoalMs={stats.onGoalMs}
       driftCount={stats.driftCount}
-      onGoalRatio={stats.watchMs > 0 ? stats.onGoalMs / stats.watchMs : 0}
-      split={estimateSessionBands(stats.watchMs, stats.onGoalMs, todayBandsOf(daily))}
+      onGoalRatio={goal === null ? null : stats.watchMs > 0 ? stats.onGoalMs / stats.watchMs : 0}
+      split={
+        goal === null
+          ? { onGoalMs: 0, borderlineMs: 0, driftMs: 0 } // 세션 전 — 합계 0 → 회색 게이지
+          : estimateSessionBands(stats.watchMs, stats.onGoalMs, todayBandsOf(daily))
+      }
       playerRect={playerRect}
       recentGoals={recentGoals}
       onExpand={() => store.getState().setWidgetMode("card")}

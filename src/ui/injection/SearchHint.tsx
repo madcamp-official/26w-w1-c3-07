@@ -1,12 +1,16 @@
 /**
  * U-17 검색 안내 pill — 세션이 없는 유튜브(phase=idle)에서 위젯이 뜨지 않아
- * 확장 작동 여부를 알기 어렵다는 QA 피드백 보완. 홈 포함 유튜브 어디서든
- * 첫 검색 전까지 1회 표시하고, 클릭 시 검색창에 포커스, x로 닫으면 다시 보지 않는다.
+ * 확장 작동 여부를 알기 어렵다는 QA 피드백 보완. 첫 검색 전까지 1회 표시하고,
+ * 클릭 시 검색창에 포커스, x로 닫으면 다시 보지 않는다.
+ * 홈("/")은 HomePrompt(홈 목적 물음)가 책임지므로 이 pill은 홈에서 뜨지 않는다.
  */
 import { useEffect, useState } from "react";
 import { useStore } from "zustand";
 import { STORAGE_KEYS } from "../../core/types";
+import { HOME_PATHNAME } from "../homePrompt";
 import type { TtokbaroStore } from "../store";
+import { useYouTubePathname } from "./HomePrompt";
+import { focusYouTubeSearch } from "./searchInput";
 import { OVERLAY_Z } from "./OverlayRoot";
 
 function chromeLocalStorage(): chrome.storage.LocalStorageArea | null {
@@ -24,6 +28,8 @@ export function SearchHint({ store }: { store: TtokbaroStore }) {
   const paused = useStore(store, (s) => s.snapshot.pausedUntil > Date.now());
   // 닫음 플래그 확인 전에는 숨겨서 새 탭마다 잠깐 나타났다 사라지는 깜빡임을 막는다
   const [dismissed, setDismissed] = useState(true);
+  // 유튜브 SPA 경로 추적 — 홈("/")에서는 HomePrompt가 뜨므로 양보한다
+  const pathname = useYouTubePathname();
 
   useEffect(() => {
     const storage = chromeLocalStorage();
@@ -37,7 +43,14 @@ export function SearchHint({ store }: { store: TtokbaroStore }) {
       .catch(() => setDismissed(false));
   }, []);
 
-  if (dismissed || phase !== "idle" || warningLevel > 0 || onboardingStep > 0 || paused) {
+  if (
+    dismissed ||
+    pathname === HOME_PATHNAME ||
+    phase !== "idle" ||
+    warningLevel > 0 ||
+    onboardingStep > 0 ||
+    paused
+  ) {
     return null;
   }
 
@@ -56,11 +69,8 @@ export function SearchHint({ store }: { store: TtokbaroStore }) {
         type="button"
         className="flex items-center gap-1.5 rounded-full pl-0.5 pr-1 text-left"
         onClick={() => {
-          // 유튜브 검색창으로 포커스 — 첫 검색이 곧 목적 설정
-          const input = document.querySelector<HTMLInputElement>(
-            "ytd-searchbox input[name='search_query'], form#search-form input[name='search_query'], input#search",
-          );
-          input?.focus();
+          // 유튜브 검색창으로 포커스 — 첫 검색이 곧 목적 설정 (searchInput.ts 세대별 폴백)
+          focusYouTubeSearch(document);
           dismiss();
         }}
         aria-label="검색창으로 이동"

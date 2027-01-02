@@ -22,7 +22,7 @@ import type { TtokbaroStore } from "../store";
 import { GOAL_MAX_LEN } from "../../core/types";
 
 function statusLine(band: Band | null, hasGoal: boolean): { text: string; className: string } {
-  if (!hasGoal) return { text: "목적 없음 — 첫 검색으로 정해요", className: "text-ink-soft" };
+  if (!hasGoal) return { text: "목적을 설정하면 세션이 시작돼요", className: "text-ink-soft" };
   switch (band) {
     case "on-goal":
       return { text: "집중 유지 중", className: "text-ongoal-deep" };
@@ -149,20 +149,25 @@ export function PopupDashboard({ store }: { store: TtokbaroStore }) {
               {phase === "idle" ? "대기" : goal ? (goal.source === "manual" ? "직접 입력" : "자동 설정") : "목적 없음"}
             </span>
           </div>
-          <div className="mt-2 flex items-end justify-between">
-            <div>
-              <p className="tabular-nums text-[22px] font-bold leading-none">{fmtElapsed(active ? stats.watchMs : 0)}</p>
-              <p className="mt-1 text-[11px] text-ink-soft">
-                이탈 {stats.driftCount}회 · 복귀 {stats.returnedCount}회
-              </p>
+          {goal !== null ? (
+            <div className="mt-2 flex items-end justify-between">
+              <div>
+                <p className="tabular-nums text-[22px] font-bold leading-none">{fmtElapsed(active ? stats.watchMs : 0)}</p>
+                <p className="mt-1 text-[11px] text-ink-soft">
+                  이탈 {stats.driftCount}회 · 복귀 {stats.returnedCount}회
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="tabular-nums text-[22px] font-bold leading-none text-ongoal-deep">{fmtPercent(ratio)}</p>
+                <p className="mt-1 text-[11px] text-ink-soft">
+                  부합 {fmtDuration(stats.onGoalMs)}
+                </p>
+              </div>
             </div>
-            <div className="text-right">
-              <p className="tabular-nums text-[22px] font-bold leading-none text-ongoal-deep">{fmtPercent(ratio)}</p>
-              <p className="mt-1 text-[11px] text-ink-soft">
-                부합 {fmtDuration(stats.onGoalMs)}
-              </p>
-            </div>
-          </div>
+          ) : (
+            // 목적 없음(세션 전) — 0%·00:00 대신 시작 안내를 보인다
+            <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">목적을 설정하면 세션이 시작돼요</p>
+          )}
           <BandStackBar split={estimateSessionBands(stats.watchMs, stats.onGoalMs, today)} height={6} className="mt-2.5" />
         </section>
 

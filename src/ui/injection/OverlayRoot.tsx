@@ -10,6 +10,7 @@
 import { useStore } from "zustand";
 import type { TtokbaroStore } from "../store";
 import { GoalWidget } from "./GoalWidget";
+import { HomePrompt } from "./HomePrompt";
 import { Onboarding } from "./Onboarding";
 import { OverlayErrorBoundary } from "./OverlayErrorBoundary";
 import { SearchHint } from "./SearchHint";
@@ -50,6 +51,9 @@ export function OverlayRoot({ store }: { store: TtokbaroStore }) {
       </OverlayErrorBoundary>
       <OverlayErrorBoundary label="검색 안내 pill">
         <SearchHint store={store} />
+      </OverlayErrorBoundary>
+      <OverlayErrorBoundary label="홈 목적 물음">
+        <HomePrompt store={store} />
       </OverlayErrorBoundary>
       {warningLevel === 2 && (
         <OverlayErrorBoundary label="L2 확인창">
