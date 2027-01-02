@@ -260,7 +260,7 @@ describe("SessionManager — 경고 (FR-004)", () => {
 });
 
 describe("SessionManager — 경고 응답/이탈 종료 (FR-004)", () => {
-  it("keep-watching → 해당 채널 30분 면제(만료 후 재판정)", async () => {
+  it("v0.1.5 — keep-watching → 면제 채널은 경고만 억제하고 판정·집계는 유지(만료 후 재판정)", async () => {
     const h = makeHarness();
     const assessment = await searchAndDetectDrift(h);
     await h.manager.handleMessage({ type: "drift-started", assessment }, h.reply);
@@ -272,20 +272,19 @@ describe("SessionManager — 경고 응답/이탈 종료 (FR-004)", () => {
     const events = await h.store.getDriftEvents();
     expect(events[0].outcome).toBe("kept-watching");
 
-    // 면제 중: 같은 채널은 즉시 on-goal(100)
+    // 면제 중: 같은 채널도 판정은 엔진 결과(무관 영상 → drift)를 유지하고, 사유에 면제 표시를 단다
     await h.manager.handleMessage(
       { type: "video-changed", signal: { ...catVideo, videoId: "cat2" } },
       h.reply,
     );
     const exemptReply = h.replies[1] as Extract<BackgroundMessage, { type: "drift-assessment-result" }>;
-    expect(exemptReply.assessment.band).toBe("on-goal");
-    expect(exemptReply.assessment.score).toBe(100);
-    expect(exemptReply.assessment.reasons[0]).toContain("면제");
+    expect(exemptReply.assessment.band).toBe("drift");
+    expect(exemptReply.assessment.reasons.some((reason) => reason.includes("면제 중(30분)"))).toBe(true);
 
-    // 31분 경과(중간 활동 유지) → 면제 만료, 다시 drift 판정
+    // 31분 경과(중간 활동 유지) → 면제 만료 → 다시 drift 판정(면제 문구 소멸)
     h.advance(15 * 60 * 1000);
     await h.manager.handleMessage(
-      { type: "watch-tick", videoId: "cat2", band: "on-goal", ms: 1000 },
+      { type: "watch-tick", videoId: "cat2", band: "drift", ms: 1000 },
       h.reply,
     );
     h.advance(16 * 60 * 1000); // 총 31분: 면제(30분) 만료, 무활동(30분) 미만
@@ -295,6 +294,7 @@ describe("SessionManager — 경고 응답/이탈 종료 (FR-004)", () => {
     );
     const again = h.replies[2] as Extract<BackgroundMessage, { type: "drift-assessment-result" }>;
     expect(again.assessment.band).toBe("drift");
+    expect(again.assessment.reasons.some((reason) => reason.includes("면제"))).toBe(false);
   });
 
   it("drift-ended(returned) → returnedCount 증가 + 이벤트 outcome 갱신 + 최장 이탈 기록", async () => {
@@ -620,5 +620,213 @@ describe("SessionManager — 초기화 전 메시지 처리 (F-4)", () => {
     const warnings = showWarnings(sent);
     expect(warnings).toHaveLength(1);
     expect(warnings[0].level).toBe(2); // strict 첫 이탈 = L2 (basic이면 L1)
+  });
+});
+
+// ---------- A1 (v0.1.5 feedback-4) — 세션은 목적이 설정된 순간만 존재한다 ----------
+
+describe("SessionManager — 세션은 목적이 설정된 순간만 존재한다 (v0.1.5 feedback-4)", () => {
+  it("목적 없는 watch-tick·video-changed는 세션 로그·일간 집계를 만들지 않고 phase=no-goal", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: null, ms: 5000 }, h.reply);
+    await h.manager.handleMessage({ type: "video-changed", signal: catVideo }, h.reply);
+    const state = h.manager.getState();
+    expect(state.phase).toBe("no-goal");
+    expect(state.sessionId).toBeNull();
+    expect(state.stats.watchMs).toBe(0);
+    expect(await h.store.getSessionLogs()).toHaveLength(0); // 유령 세션 없음
+    expect(await h.store.getDailyBands()).toHaveLength(0); // daily 오염 없음
+    expect(h.replies).toHaveLength(0); // 목적 미설정 — 판정 응답도 없다 (FR-003)
+  });
+
+  it("목적 설정 시점에 세션이 시작된다(startedAt=설정 시각, 이전 무목적 시청 미집계)", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: null, ms: 5000 }, h.reply);
+    h.advance(30 * 1000);
+    await h.manager.handleMessage({ type: "goal-set", text: "리액트 공부", source: "manual" }, h.reply);
+    const state = h.manager.getState();
+    expect(state.phase).toBe("active");
+    expect(state.sessionId).toBe("sid-1");
+    expect(state.stats.watchMs).toBe(0); // 목적 이전 시청은 안 온다
+    const logs = await h.store.getSessionLogs();
+    expect(logs).toHaveLength(1);
+    expect(logs[0].startedAt).toBe(T0 + 30 * 1000);
+    // 이후 시청은 정상 집계
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: "on-goal", ms: 4000 }, h.reply);
+    expect(h.manager.getState().stats.watchMs).toBe(4000);
+  });
+
+  it("[세션 종료] 후 재생이 지속해도 유령 세션·daily 오염이 생기지 않는다(phase no-goal)", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: null, ms: 5000 }, h.reply);
+    await h.manager.handleMessage({ type: "session-end", by: "user" }, h.reply);
+    const closed = await h.store.getSessionLogs();
+    expect(closed).toHaveLength(1);
+    expect(closed[0].endedAt).not.toBeNull();
+
+    h.advance(2000);
+    // 재생 지속 — 콘텐츠는 목적 없이도 watch-tick·video-changed를 계속 보낸다
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: null, ms: 1000 }, h.reply);
+    await h.manager.handleMessage({ type: "video-changed", signal: catVideo }, h.reply);
+    const logs = await h.store.getSessionLogs();
+    expect(logs).toHaveLength(1); // 새(유령) 세션 없음
+    const state = h.manager.getState();
+    expect(state.phase).toBe("no-goal");
+    expect(state.sessionId).toBeNull();
+    expect(state.stats.watchMs).toBe(0);
+    expect(await h.store.getDailyBands()).toHaveLength(0); // 이탈 시간으로 daily 오염 없음
+  });
+
+  it("목적 없는 구간을 탭 닫힘으로 끝내면 phase=idle(표시 해제), 사용자 종료도 동일", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "v", band: null, ms: 1000 }, h.reply);
+    expect(h.manager.getState().phase).toBe("no-goal");
+    await h.manager.handleMessage({ type: "session-end", by: "tab-close" }, h.reply);
+    expect(h.manager.getState().phase).toBe("idle");
+
+    const h2 = makeHarness();
+    await h2.manager.init();
+    await h2.manager.handleMessage({ type: "watch-tick", videoId: "v", band: null, ms: 1000 }, h2.reply);
+    await h2.manager.handleMessage({ type: "session-end", by: "user" }, h2.reply);
+    expect(h2.manager.getState().phase).toBe("idle");
+    expect(h2.manager.getState().goal).toBeNull(); // v0.1.4 규칙 유지 — 사용자 종료는 목적도 초기화
+  });
+});
+
+// ---------- A3 (v0.1.5) — [계속 보기] 면제는 경고 표시만 억제한다 ----------
+
+describe("SessionManager — 채널 면제는 경고 표시만 억제 (v0.1.5)", () => {
+  it("strict: 면제 채널 재이탈은 무경고·driftCount·streak 유지, 다른 채널 이탈은 L3 에스컬레이션", async () => {
+    const h = makeHarness({ strictness: "strict", l1Enabled: true, l2Enabled: true, l3Enabled: true });
+    const assessment = await searchAndDetectDrift(h);
+    await h.manager.handleMessage({ type: "drift-started", assessment }, h.reply); // A: 첫 이탈 L2
+    expect(showWarnings(h.sent).map((w) => w.level)).toEqual([2]);
+    await h.manager.handleMessage(
+      { type: "warning-response", level: 2, response: "keep-watching", assessment },
+      h.reply,
+    );
+
+    // B: 같은 채널(냥TV) 재이탈 — 판정은 엔진 결과(drift)를 유지하고 경고만 억제된다
+    await h.manager.handleMessage({ type: "video-changed", signal: { ...catVideo, videoId: "cat2" } }, h.reply);
+    const bReply = h.replies[h.replies.length - 1] as Extract<
+      BackgroundMessage,
+      { type: "drift-assessment-result" }
+    >;
+    expect(bReply.assessment.band).toBe("drift");
+    expect(bReply.assessment.reasons.some((r) => r.includes("면제 중(30분)"))).toBe(true);
+    await h.manager.handleMessage({ type: "drift-started", assessment: { ...assessment, videoId: "cat2" } }, h.reply);
+    expect(showWarnings(h.sent)).toHaveLength(1); // L3 대신 무경고
+    expect(h.manager.getState().stats.driftCount).toBe(2); // 이탈 기록은 유지
+    const events = await h.store.getDriftEvents();
+    expect(events[1].warningLevel).toBeNull();
+    expect(events[1].outcome).toBe("open");
+
+    // C: 다른 채널(멍TV) 이탈 — streak이 유지됐으므로 반복 이탈로 L3
+    await h.manager.handleMessage(
+      { type: "video-changed", signal: { videoId: "dog1", title: "개 컴파일", channel: "멍TV", tags: [] } },
+      h.reply,
+    );
+    await h.manager.handleMessage({ type: "drift-started", assessment: { ...assessment, videoId: "dog1" } }, h.reply);
+    expect(showWarnings(h.sent).map((w) => w.level)).toEqual([2, 3]);
+  });
+
+  it("면제 채널의 이탈 시청도 drift 시간으로 집계한다(on-goal로 세지 않는다)", async () => {
+    const h = makeHarness();
+    const assessment = await searchAndDetectDrift(h);
+    await h.manager.handleMessage({ type: "drift-started", assessment }, h.reply);
+    await h.manager.handleMessage(
+      { type: "warning-response", level: 1, response: "keep-watching", assessment },
+      h.reply,
+    );
+    await h.manager.handleMessage({ type: "video-changed", signal: { ...catVideo, videoId: "cat2" } }, h.reply);
+    await h.manager.handleMessage({ type: "watch-tick", videoId: "cat2", band: "drift", ms: 6000 }, h.reply);
+    const daily = await h.store.getDailyBands();
+    expect(daily[0].driftMs).toBe(6000);
+    expect(daily[0].onGoalMs).toBe(0);
+  });
+
+  it("면제 채널 영상도 엔진이 부합이라 판정하면 부합을 유지한다", async () => {
+    const h = makeHarness();
+    const assessment = await searchAndDetectDrift(h);
+    await h.manager.handleMessage({ type: "drift-started", assessment }, h.reply);
+    await h.manager.handleMessage(
+      { type: "warning-response", level: 1, response: "keep-watching", assessment },
+      h.reply,
+    );
+    await h.manager.handleMessage(
+      { type: "video-changed", signal: { videoId: "og2", title: "리액트 튜토리얼 강의", channel: "냥TV", tags: [] } },
+      h.reply,
+    );
+    const reply = h.replies[h.replies.length - 1] as Extract<
+      BackgroundMessage,
+      { type: "drift-assessment-result" }
+    >;
+    expect(reply.assessment.band).toBe("on-goal");
+    expect(reply.assessment.reasons.some((r) => r.includes("면제 중(30분)"))).toBe(true);
+  });
+});
+
+// ---------- A4 (v0.1.5 feedback-4 후속) — 콘텐츠 일시정지는 포트 키 단위다 ----------
+
+describe("SessionManager — 콘텐츠 일시정지 포트 키 관리 (v0.1.5)", () => {
+  it("pause-toggle(true, 키) 후 releaseContentPause로 해제하면 판정이 재개된다", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "pause-toggle", paused: true }, h.reply, "1:docA:0");
+    await h.manager.handleMessage({ type: "video-changed", signal: catVideo }, h.reply);
+    expect(h.replies).toHaveLength(0); // 일시정지 중 — 판정 안 함
+
+    h.manager.releaseContentPause("1:docA:0");
+    await h.manager.handleMessage(
+      { type: "video-changed", signal: { ...catVideo, videoId: "cat2" } },
+      h.reply,
+    );
+    expect(h.replies).toHaveLength(1); // 해제 — 판정 재개(새로고침 복구)
+  });
+
+  it("senderKey 없는 pause-toggle도 기존처럼 동작한다(익명 키 회귀 방지)", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "pause-toggle", paused: true }, h.reply);
+    await h.manager.handleMessage({ type: "video-changed", signal: catVideo }, h.reply);
+    expect(h.replies).toHaveLength(0);
+    await h.manager.handleMessage({ type: "pause-toggle", paused: false }, h.reply);
+    await h.manager.handleMessage(
+      { type: "video-changed", signal: { ...catVideo, videoId: "cat2" } },
+      h.reply,
+    );
+    expect(h.replies).toHaveLength(1);
+  });
+
+  it("두 포트가 일시정지 중이면 하나만 해제해도 판정은 멈춘다", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+    await h.manager.handleMessage({ type: "pause-toggle", paused: true }, h.reply, "1:docA:0");
+    await h.manager.handleMessage({ type: "pause-toggle", paused: true }, h.reply, "2:docB:1");
+    h.manager.releaseContentPause("1:docA:0");
+    await h.manager.handleMessage({ type: "video-changed", signal: catVideo }, h.reply);
+    expect(h.replies).toHaveLength(0); // 다른 포트가 아직 일시정지
+    h.manager.releaseContentPause("2:docB:1");
+    await h.manager.handleMessage(
+      { type: "video-changed", signal: { ...catVideo, videoId: "cat2" } },
+      h.reply,
+    );
+    expect(h.replies).toHaveLength(1);
+  });
+
+  it("남아 있지 않은 키의 해제는 상태를 방송하지 않는다", async () => {
+    const h = makeHarness();
+    await h.manager.init();
+    const before = h.sent.length;
+    h.manager.releaseContentPause("nobody");
+    expect(h.sent.length).toBe(before);
   });
 });

@@ -266,7 +266,10 @@ export type PageMessage =
   /** [연결 테스트] — 콘텐츠(온보딩) 스크립트의 CORS 제약 회피 목적의 background 경유 ping (FR-008) */
   | { type: "llm-ping"; provider: LlmProvider; apiKey: string; model?: string }
   /** 옵션 페이지 열기 — 콘텐츠의 window.open(chrome-extension://)은 차단되므로 background가 탭을 만든다 (v0.1.3 픽스) */
-  | { type: "open-options"; hash: "report" | "settings" };
+  | { type: "open-options"; hash: "report" | "settings" }
+  /** 설정 [온보딩 다시 보기] (v0.1.5, feedback-4) — background가 유튜브 탭을 앞으로 내세우거나(없으면 열고)
+   *  온보딩 플래그를 해제한다. 응답 { ok, openedTab } — 옵션 페이지가 결과를 토스트로 알린다 */
+  | { type: "reshow-onboarding" };
 
 // ---------- 저장소 키 (chrome.storage.local, "DB 스키마") ----------
 

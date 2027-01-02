@@ -27,7 +27,8 @@ export function asPageMessage(raw: unknown): PageMessage | null {
     type !== "reset-stats" &&
     type !== "export-csv" &&
     type !== "llm-ping" &&
-    type !== "open-options"
+    type !== "open-options" &&
+    type !== "reshow-onboarding"
   ) {
     return null;
   }

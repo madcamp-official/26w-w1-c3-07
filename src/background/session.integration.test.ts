@@ -248,6 +248,7 @@ describe("SessionLog.lastActivityAt (역산 종료·복구 정확도)", () => {
     const startedAt = T0 - 10 * MIN;
     const lastActivityAt = T0 - 2 * MIN;
     const h = makeHarness();
+    await h.store.setGoal({ text: "리액트", source: "manual", createdAt: startedAt }); // v0.1.5 — 세션 재개는 목적이 있을 때만
     await h.store.appendSessionLog({
       sessionId: "sid-open",
       goal: "리액트",
@@ -453,6 +454,54 @@ describe("경계 케이스 LLM 판정 보강 (FR-010)", () => {
     expect(lastAssessment(h).engine).toBeUndefined();
   });
 
+  it("v0.1.5 — 맥락 없는 이탈도 캐시된 LLM 판정이 있으면 우선 적용한다(재로드 뒤집힘 방지)", async () => {
+    let called = 0;
+    const h = makeHarness({
+      storageData: settingsWithKey,
+      classifyRelevance: async () => {
+        called += 1;
+        return { band: "on-goal", reason: "재생목록 주제와 일치" };
+      },
+    });
+    await h.manager.init();
+    await h.manager.handleMessage({ type: "search-detected", query: "react" }, h.reply);
+
+    // ① 맥락(재생목록) 있는 이탈 → LLM 재판정 → 부합 판정 캐시 저장
+    await h.manager.handleMessage(
+      {
+        type: "video-changed",
+        signal: {
+          videoId: "nn1",
+          title: "But what is a neural network?",
+          channel: "3Blue1Brown",
+          tags: [],
+          playlist: "Neural networks",
+        },
+        action: { recommendChain: 0, autoplay: false, freshSearch: false },
+      },
+      h.reply,
+    );
+    expect(called).toBe(1);
+    expect(lastAssessment(h).band).toBe("on-goal");
+
+    // ② 검색 맥락 만료 + 재생목록 없음(새로고침 후 재방문) — 휴리스틱은 drift지만 같은
+    //    영상·목적의 캐시 판정을 우선 적용한다(재호출 없음·사용량 미기록)
+    h.advance(16 * 60 * 1000);
+    await h.manager.handleMessage(
+      {
+        type: "video-changed",
+        signal: { videoId: "nn1", title: "But what is a neural network?", channel: "3Blue1Brown", tags: [] },
+        action: { recommendChain: 0, autoplay: false, freshSearch: false },
+      },
+      h.reply,
+    );
+    expect(called).toBe(1); // LLM 재호출 없음
+    const cached = lastAssessment(h);
+    expect(cached.band).toBe("on-goal");
+    expect(cached.engine).toBe("llm");
+    expect(cached.reasons[0]).toContain("캐시");
+  });
+
   it("부합 판정은 맥락이 있어도 LLM을 호출하지 않는다", async () => {
     let called = false;
     const h = makeHarness({
@@ -597,7 +646,8 @@ describe("목적 복원 TTL (FR-002 v0.1.3 — 새로고침·재방문 시 이�
     );
     const reply = h.replies.at(-1) as Extract<BackgroundMessage, { type: "drift-assessment-result" }>;
     expect(reply.type).toBe("drift-assessment-result");
-    expect(reply.assessment.band).toBe("on-goal");
-    expect(reply.assessment.reasons[0]).toContain("면제");
+    // v0.1.5 — 면제는 경고 표시만 억제: 판정은 엔진 결과(drift)를 유지하고, 면제 표시가 살아남았다
+    expect(reply.assessment.band).toBe("drift");
+    expect(reply.assessment.reasons.some((r) => r.includes("면제 중(30분)"))).toBe(true);
   });
 });

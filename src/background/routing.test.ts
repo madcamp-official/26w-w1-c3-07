@@ -30,6 +30,10 @@ describe("routeRuntimeMessage (v0.1.4 — feedback-3 검증 D2)", () => {
       routeRuntimeMessage({ type: "llm-ping", provider: "gemini", apiKey: "k", model: "" }, YT_URL),
     ).toBe("page");
     expect(routeRuntimeMessage({ type: "open-options", hash: "report" }, YT_URL)).toBe("page");
+    // v0.1.5 — 온보딩 다시 보기(feedback-4)는 PageMessage 전용 타입 — 어디서 보내도 page로 간다
+    expect(routeRuntimeMessage({ type: "reshow-onboarding" }, EXT_URL)).toBe("page");
+    expect(routeRuntimeMessage({ type: "reshow-onboarding" }, YT_URL)).toBe("page");
+    expect(asPageMessage({ type: "reshow-onboarding" })).not.toBeNull();
   });
 
   it("ContentMessage 전용 타입은 content로 간다", () => {

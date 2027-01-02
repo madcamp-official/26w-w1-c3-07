@@ -5,9 +5,12 @@
  * - search-detected → normalizeGoal → 목적 갱신 → goal-normalized·state-changed 브로드캐스트 (FR-002)
  * - video-changed → assessRelevance → drift-assessment-result 응답 (FR-003)
  * - watch-tick → watchMs·onGoalMs 누적 (FR-005)
- * - drift-started/ended·warning-response → DriftEvent 기록, keep-watching 시 해당 채널 30분 면제 (FR-004)
- * - 세션 라이프사이클: 첫 활동에 시작, session-end(탭 pagehide 포함) 또는 30분 무활동
- *   (다음 활동 시점 역산)으로 종료 → SessionLog 기록 (FR-005)
+ * - drift-started/ended·warning-response → DriftEvent 기록, keep-watching 시 해당 채널 30분 면제 (FR-004).
+ *   v0.1.5 — 면제는 경고 '표시'만 억제한다: 판정·시간 집계·연속 이탈 계산은 엔진 판정을 그대로 따른다.
+ * - 세션 라이프사이클: 목적이 설정된 순간에 시작(setGoal), session-end(탭 pagehide 포함) 또는 30분
+ *   무활동(다음 활동 시점 역산)으로 종료 → SessionLog 기록 (FR-005).
+ *   v0.1.5 — 목적 없는 구간은 세션이 아니다: watchingNoGoal 표지만 남겨 위젯에 no-goal phase를
+ *   보여주고 시청 시간·로그·일간 집계는 전부 하지 않는다(유령 세션 방지).
  * - Strictness별 경고 레벨: basic=L1 / normal=L1(반복 시 L2) / strict=L2(반복 시 L3) (FR-004)
  * - L1 빈도 제한: 세션 첫 이탈 1회 + warningCooldownMs 냉각 (FR-003)
  *
@@ -185,7 +188,17 @@ export class SessionManager {
   private nonGoalStreak = 0;
   private lastL1At: number | null = null;
   private lastSearchAt: number | null = null;
-  private pausedByContent = false;
+  /**
+   * 콘텐츠별 일시정지 표시 — L3 게이트를 띄운 포트의 키 집합 (v0.1.5, feedback-4 후속).
+   * v0.1.4까지의 pausedByContent 불린은 게이트 중 새로고침하면 해제 신호(pause-toggle false)를
+   * 못 받아 판정·경고가 영구 무음 정지하는 결함이 있었다. 포트 단절 시 releaseContentPause로 회수한다.
+   */
+  private readonly contentPauses = new Set<string>();
+  /**
+   * 목적 없이 시청 중인 구간 표시 (v0.1.5) — 세션이 아니라 위젯 no-goal pill의 존재 마커다.
+   * 이 구간에는 시청 시간·로그·일간 집계를 전부 하지 않는다(세션 = 목적이 설정된 순간부터).
+   */
+  private watchingNoGoal = false;
   /** 확장 일시정지 해제 시각 캐시 — RuntimeState.pausedUntil 표시용(판정 판단은 항상 스토리지에서 재조회) */
   private pausedUntil = 0;
   /** 일간 3색(부합/경계/이탈) 누적 — watch-tick의 band를 하루 단위로 모은다 (DAILY_PERSIST_MS 배치 저장) */
@@ -239,6 +252,7 @@ export class SessionManager {
   }
 
   private async doInit(): Promise<void> {
+    this.watchingNoGoal = false; // SW 재시작 직후는 활동이 없다 — 목적 없음 표시도 없다
     this.settings = await this.store.loadSettings();
     this.goal = await this.store.getGoal();
     // FR-002(v0.1.3) — TTL 만료된 목적은 복원하지 않고 지운다 (새로고침·재방문 복원의 반대 급부)
@@ -278,8 +292,13 @@ export class SessionManager {
     }
   }
 
-  /** ContentMessage 라우팅. reply는 요청 포트로의 응답(drift-assessment-result 등). */
-  async handleMessage(msg: ContentMessage, reply: (msg: BackgroundMessage) => void): Promise<void> {
+  /** ContentMessage 라우팅. reply는 요청 포트로의 응답(drift-assessment-result 등).
+   *  senderKey는 보낸 콘텐츠 포트의 고유 키(pause-toggle 귀속 대상) — 미지정 시 익명 키로 처리한다. */
+  async handleMessage(
+    msg: ContentMessage,
+    reply: (msg: BackgroundMessage) => void,
+    senderKey?: string,
+  ): Promise<void> {
     // F-4 — SW 기동 직후 초기 메시지가 기본 설정(basic)으로 판정되는 경주를 막는다
     if (this.initPromise !== null) await this.initPromise;
     switch (msg.type) {
@@ -300,12 +319,17 @@ export class SessionManager {
       case "session-end":
         // 활동으로 간주하지 않는다(무활동 종료 판정을 방해하지 않음)
         return this.endSession(msg.by);
-      case "pause-toggle":
+      case "pause-toggle": {
         // content가 띄운 전체화면 게이트(L3) 등에서 재생을 멈췄음을 알린다 — 새 경고 발화를 멈춘다.
+        // v0.1.5 — 어느 콘텐츠(포트)가 일시정지했는지 키로 추적한다. 게이트 중 새로고침하면
+        // 해제 신호(pause-toggle false)를 못 받으므로 background가 포트 단절에서 회수한다(A4).
         // 함께 pausedUntil 캐시를 재조회해 popup의 resume() 등 외부 변경도 상태에 반영한다.
-        this.pausedByContent = msg.paused;
+        const key = senderKey ?? "__anon__";
+        if (msg.paused) this.contentPauses.add(key);
+        else this.contentPauses.delete(key);
         await this.refreshPausedUntil();
         return;
+      }
       case "get-state":
         reply({ type: "state-changed", state: this.buildState() });
         return;
@@ -339,11 +363,17 @@ export class SessionManager {
   }
 
   /** 세션 종료 (by: content session-end / popup session-end / 무활동 역산)
-   *  v0.1.4 — 사용자가 명시적으로 종료한 세션은 목적·위젯 위치까지 초기화한다. */
+   *  v0.1.4 — 사용자가 명시적으로 종료한 세션은 목적·위젯 위치까지 초기화한다.
+   *  v0.1.5 — 진행 세션이 없어도 '목적 없음' 표시(watchingNoGoal)는 종료 대상이다: 사용자 종료와
+   *  탭 닫힘은 표시를 꺼 phase를 idle로 되돌린다(재생 지속 중에 유령 세션이 남지 않게). */
   async endSession(by: "tab-close" | "user" | "inactivity"): Promise<void> {
     if (this.session === null) {
       // 진행 세션은 없지만 TTL 복원 목적이 남아 있을 수 있다 — 명시적 종료면 함께 정리한다
       if (by === "user") await this.clearGoalAndWidgetPosition();
+      if (by !== "inactivity" && this.watchingNoGoal) {
+        this.watchingNoGoal = false;
+        this.broadcast({ type: "state-changed", state: this.buildState() });
+      }
       return;
     }
     const endedAt = by === "inactivity" ? this.session.lastActivityAt : this.now();
@@ -384,14 +414,23 @@ export class SessionManager {
 
   // ---------- 세션 라이프사이클 ----------
 
-  /** 모든 활동의 공통 전치 처리: 무활동 종료(역산) + 필요 시 세션 시작 */
+  /** 모든 활동의 공통 전치 처리: 무활동 종료(역산) + 필요 시 세션 시작.
+   *  v0.1.5 — 세션은 목적이 있을 때만 연다. 목적 없는 활동은 watchingNoGoal 표지만 켠다
+   *  (false→true 전환에 1회 상태 방송 — 위젯이 no-goal pill을 띄운다). */
   private async touch(): Promise<void> {
     const t = this.now();
     if (this.session !== null && t - this.session.lastActivityAt >= SESSION_INACTIVITY_MS) {
       await this.closeSession(this.session.lastActivityAt, "inactivity");
     }
     if (this.session === null) {
-      await this.openSession(t);
+      if (this.goal !== null) {
+        await this.openSession(t);
+      } else {
+        if (!this.watchingNoGoal) {
+          this.watchingNoGoal = true;
+          this.broadcast({ type: "state-changed", state: this.buildState() });
+        }
+      }
     } else {
       this.session.lastActivityAt = t;
     }
@@ -426,7 +465,10 @@ export class SessionManager {
     this.lastBand = null;
     this.nonGoalStreak = 0;
     this.lastL1At = null;
-    this.lastSearchAt = null;
+    // v0.1.5 — lastSearchAt는 여기서 리셋하지 않는다: setGoal 경유로 세션이 열릴 때는
+    // 같은 검색의 '검색 직후' 컨텍스트가 살아 있어야 하고, 그 외 경로(touch 복원·무활동
+    // 롤오버)는 closeSession이 이미 세션 범위 컨텍스트를 정리했다.
+    this.watchingNoGoal = false; // 목적이 생긴 순간이므로 no-goal 표시는 해제
     this.lastSessionLogPersistAt = startedAt;
     this.pendingWatchMs = 0;
     this.pendingWatchVideoId = null;
@@ -458,6 +500,7 @@ export class SessionManager {
     this.nonGoalStreak = 0;
     this.lastL1At = null;
     this.lastSearchAt = null;
+    this.watchingNoGoal = false;
     this.pendingWatchMs = 0;
     this.pendingWatchVideoId = null;
     await this.store.updateSessionLog(this.snapshotLog(session, endedAt));
@@ -504,9 +547,15 @@ export class SessionManager {
   private async onSearchDetected(msg: MsgOf<"search-detected">): Promise<void> {
     await this.touch();
     const query = msg.query.trim();
-    this.lastSearchAt = this.now();
-    if (!this.settings.autoGoalFromSearch || query === "") return;
+    if (!this.settings.autoGoalFromSearch || query === "") {
+      // v0.1.5 — 목적 자동 설정이 꺼져 있어도 검색 자체는 '검색 직후' 컨텍스트가 된다
+      this.lastSearchAt = this.now();
+      return;
+    }
     const normalized = await this.normalizeQuery(query, this.settings);
+    // v0.1.5 — setGoal이 세션을 열고 openSession이 세션 범위 검색 컨텍스트를 리셋하므로,
+    // 검색 직후(freshSearch) 기록은 목적 설정(세션 시작) 이후에 찍는다.
+    this.lastSearchAt = this.now();
     if (normalized.text === "") return;
     await this.setGoal(
       { text: normalized.text, source: normalized.source, createdAt: this.now() },
@@ -525,22 +574,6 @@ export class SessionManager {
 
     const t = this.now();
 
-    // keep-watching 면제 채널(30분) → 엔진 대신 즉시 부합 판정
-    if (this.isChannelExempt(msg.signal.channel)) {
-      const assessment: DriftAssessment = {
-        score: 100,
-        band: "on-goal",
-        reasons: [`채널 '${msg.signal.channel}' — 경고 면제 중(30분)`],
-        videoId: msg.signal.videoId,
-      };
-      this.lastBand = assessment.band;
-      this.nonGoalStreak = 0;
-      await this.settlePendingWatch(msg.signal.videoId, assessment.band);
-      reply({ type: "drift-assessment-result", assessment });
-      this.broadcast({ type: "state-changed", state: this.buildState() });
-      return;
-    }
-
     // content가 수집한 행동 신호(video-changed.action)를 사용하고, 전달되지 않은 신호는
     // background가 유추해 보완한다. freshSearch는 content의 60초 플래그 또는
     // background의 15분 유추(SEARCH_FRESH_MS) 중 하나라도 참이면 +10 보정.
@@ -556,6 +589,11 @@ export class SessionManager {
     // 보강한다. 실패·예산 초과는 휴리스틱 유지. 한국어 목적×영어 영상처럼 토큰 교집합이 없어도
     // 사용자 의도 맥락이 있으면 의미 판정을 요청한다(오탐 경고가 미탐보다 위험 — 헌장 P1).
     const assessment = await this.refineWithLlm(msg.signal, this.goal, heuristic, action);
+    // v0.1.5 — 채널 면제는 경고 '표시'만 억제한다(A3): 판정(band·점수)은 엔진 결과를 그대로 유지해
+    // 부합 시간·연속 이탈 계산이 면제 채널에서도 정상 동작한다(면제 채널 = 부합 취급 폐지).
+    if (this.isChannelExempt(msg.signal.channel)) {
+      assessment.reasons.push("채널 면제 중(30분) — 경고만 억제, 판정은 유지");
+    }
     this.lastBand = assessment.band;
     this.nonGoalStreak = assessment.band === "on-goal" ? 0 : this.nonGoalStreak + 1;
     // v0.1.4 — 이 영상의 판정 대기 중 틱을 확정 band로 소급 귀속한다 (게이지 100% 시작)
@@ -584,7 +622,16 @@ export class SessionManager {
   ): Promise<DriftAssessment> {
     const contextual = signal.playlist !== undefined || action.freshSearch;
     const needsLlm = heuristic.band === "borderline" || (heuristic.band === "drift" && contextual);
-    if (!needsLlm) return heuristic;
+    if (!needsLlm) {
+      // v0.1.5 — 새로고침 등으로 검색 맥락이 사라져 LLM 재판정 트리거가 아니어도, 이 영상·목적으로
+      // 저장해둔 LLM 판정이 캐시에 있으면 그 판정을 우선 적용한다(A5): 이전에 LLM이 부합이라 본
+      // 영상이 휴리스틱 이탈로 뒤집히는 것을 막는다. 캐시 조회는 로컬 읽기 — API 호출·사용량 기록 없음.
+      if (heuristic.band === "drift" && this.settings.llmRelevance) {
+        const cached = await this.llmStore.getVerdict(verdictCacheKey(signal.videoId, goal.text));
+        if (cached !== null) return verdictToAssessment(cached, signal.videoId, true);
+      }
+      return heuristic;
+    }
     if (!this.settings.llmRelevance) return heuristic;
     const cfg = activeLlmConfig(this.settings);
     if (cfg === null) return heuristic;
@@ -706,6 +753,10 @@ export class SessionManager {
     let level: WarningLevel | null = decideWarningLevel(this.settings.strictness, repeat);
     // v0.1.4 — 설정의 L1/L2/L3 사용 체크박스가 꺼진 레벨이면 경고를 표시하지 않는다 (Notion #4)
     if (level !== null && !isWarningLevelEnabled(this.settings, level)) level = null;
+    // v0.1.5 — 면제 채널의 이탈은 [계속 보기] 약속 범위 안: 경고만 띄우지 않는다(A3).
+    // 이탈 기록(DriftEvent warningLevel null·driftCount)과 nonGoalStreak는 그대로 유지되고
+    // lastL1At도 건드리지 않는다(면제가 끝난 뒤 L1 빈도 제한이 정상 동작).
+    if (level !== null && this.isChannelExempt(signal.channel)) level = null;
     if (level === 1) {
       // L1 빈도 제한: 세션 첫 이탈 1회 + 이후 warningCooldownMs 냉각
       const cooledDown = this.lastL1At === null || t - this.lastL1At >= this.settings.warningCooldownMs;
@@ -790,9 +841,15 @@ export class SessionManager {
   // ---------- 내부 유틸 ----------
 
   private async isPaused(): Promise<boolean> {
-    if (this.pausedByContent) return true;
+    if (this.contentPauses.size > 0) return true;
     const pausedUntil = await this.store.getPausedUntil();
     return pausedUntil > this.now();
+  }
+
+  /** 콘텐츠 일시정지 해제 — 포트 단절(새로고침·탭 닫힘)에서 호출(A4). 실제 해제가 있었을 때만 상태를 방송한다 */
+  releaseContentPause(key: string): void {
+    if (!this.contentPauses.delete(key)) return;
+    this.broadcast({ type: "state-changed", state: this.buildState() });
   }
 
   private isChannelExempt(channel: string): boolean {
@@ -835,6 +892,8 @@ export class SessionManager {
   private async setGoal(goal: Goal, broadcastGoalEvent: boolean): Promise<void> {
     this.goal = goal;
     await this.store.setGoal(goal);
+    // v0.1.5 — 세션은 목적이 생긴 순간 시작한다(A1): startedAt=설정 시각, 그 이전 무목적 시청은 집계하지 않는다.
+    if (this.session === null) await this.openSession(this.now());
     if (broadcastGoalEvent) {
       this.broadcast({ type: "goal-normalized", goal });
     }
@@ -844,7 +903,16 @@ export class SessionManager {
   private buildState(): RuntimeState {
     const session = this.session;
     return {
-      phase: session === null ? "idle" : this.goal === null ? "no-goal" : "active",
+      // v0.1.5 — 세션은 목적이 있을 때만 존재한다. 목적 없는 구간은 watchingNoGoal 표시로
+      // phase no-goal(위젯 "목적 없음" pill)을 보여주고, 아무 활동이 없으면 idle이다.
+      phase:
+        session !== null
+          ? this.goal === null
+            ? "no-goal"
+            : "active"
+          : this.watchingNoGoal
+            ? "no-goal"
+            : "idle",
       goal: this.goal,
       sessionId: session?.sessionId ?? null,
       stats: {
